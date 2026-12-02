@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -8,8 +8,22 @@ import {
   type User,
 } from 'firebase/auth';
 import { Menu } from 'lucide-react';
-import { auth, googleProvider } from './lib/firebase';
-import { isEmbeddedInIframe, resolveFirebaseAuthError } from './utils/authErrors';
+import {
+  auth,
+  ensureAuthPersistence,
+  FIREBASE_RUNTIME_INFO,
+  googleProvider,
+} from './lib/firebase';
+import {
+  buildEmptyRedirectReturnMessage,
+  choosePrimaryAuthMethod,
+  clearAuthRedirectPending,
+  hasRecentAuthRedirectPending,
+  isEmbeddedInIframe,
+  markAuthRedirectPending,
+  resolveFirebaseAuthError,
+  resolveProfileLoadError,
+} from './utils/authErrors';
 import {
   DEFAULT_QR_APPEARANCE,
   OFFICIAL_LOGO_URL,
@@ -51,7 +65,17 @@ function MainApp() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [signingInLabel, setSigningInLabel] = useState('Autenticando...');
+  const [resolvingRedirect, setResolvingRedirect] = useState<boolean>(
+    () => !isEmbeddedInIframe() && hasRecentAuthRedirectPending()
+  );
   const [authError, setAuthError] = useState<string | null>(null);
+  const [showPopupFallback, setShowPopupFallback] = useState(false);
+  const authInFlightRef = useRef(false);
+  const profileLoadUidRef = useRef<string | null>(null);
+  const hadPendingRedirectRef = useRef<boolean>(
+    !isEmbeddedInIframe() && hasRecentAuthRedirectPending()
+  );
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
@@ -108,30 +132,137 @@ function MainApp() {
       .catch(() => {});
   }, []);
 
-  // Complete pending redirect sign-in (top-level browsers outside iframe) and surface any redirect error
+  // Reset in-flight auth lock if user navigates back from Google OAuth page via browser bfcache
   useEffect(() => {
-    if (isEmbeddedInIframe()) return;
-    getRedirectResult(auth).catch((err) => {
-      const resolved = resolveFirebaseAuthError(err);
-      console.error('Firebase Auth redirect error:', resolved.code, err);
-      setAuthError(resolved.message);
-    });
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        authInFlightRef.current = false;
+        setSigningIn(false);
+        setResolvingRedirect(false);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
   }, []);
 
-  // Firebase Auth listener
+  // Coordinated Firebase Auth lifecycle: persistence -> getRedirectResult + onAuthStateChanged
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      setUser(fbUser);
-      if (fbUser) {
-        try {
-          const loaded = await ensureUserProfile(fbUser);
-          setProfile(loaded);
-          setTheme(loaded.theme);
-        } catch (err) {
-          console.error('Erro ao inicializar perfil do usuário:', err);
-          setAuthError('Não foi possível carregar seu perfil no Firestore.');
+    let active = true;
+    const inIframe = isEmbeddedInIframe();
+    const hadPendingRedirect = hadPendingRedirectRef.current;
+    let authStateSettled = false;
+    let redirectSettled = inIframe;
+    let redirectErrorRecorded = false;
+    let authenticatedUser: User | null = null;
+    let redirectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const loadProfileOnce = async (fbUser: User) => {
+      if (profileLoadUidRef.current === fbUser.uid) return;
+      profileLoadUidRef.current = fbUser.uid;
+      try {
+        const loaded = await ensureUserProfile(fbUser);
+        if (!active) return;
+        setProfile(loaded);
+        setTheme(loaded.theme);
+        setAuthError(null);
+        setShowPopupFallback(false);
+      } catch (err) {
+        if (!active) return;
+        profileLoadUidRef.current = null;
+        console.error('Erro ao inicializar perfil do usuário no Firestore:', err);
+        setAuthError(resolveProfileLoadError(err));
+      }
+    };
+
+    const finalizeStartupIfReady = () => {
+      if (!active || !authStateSettled || !redirectSettled) return;
+      if (hadPendingRedirect && !authenticatedUser && !auth.currentUser) {
+        hadPendingRedirectRef.current = false;
+        clearAuthRedirectPending();
+        if (!redirectErrorRecorded) {
+          setAuthError(
+            buildEmptyRedirectReturnMessage(
+              window.location.hostname,
+              FIREBASE_RUNTIME_INFO.authDomain
+            )
+          );
+          setShowPopupFallback(true);
         }
+      }
+      setResolvingRedirect(false);
+      setAuthReady(true);
+    };
+
+    const persistenceReady = ensureAuthPersistence();
+
+    if (!inIframe) {
+      const redirectResultWithTimeout = persistenceReady.then(() =>
+        Promise.race([
+          getRedirectResult(auth),
+          new Promise<null>((resolve) => {
+            redirectTimeoutId = setTimeout(() => resolve(null), 8000);
+          }),
+        ])
+      );
+
+      redirectResultWithTimeout
+        .then(async (result) => {
+          if (!active) return;
+          if (result?.user) {
+            hadPendingRedirectRef.current = false;
+            clearAuthRedirectPending();
+            authInFlightRef.current = false;
+            authenticatedUser = result.user;
+            setSigningIn(false);
+            setUser(result.user);
+            setActivePage('dashboard');
+            await loadProfileOnce(result.user);
+          }
+        })
+        .catch((err) => {
+          if (!active) return;
+          redirectErrorRecorded = true;
+          hadPendingRedirectRef.current = false;
+          clearAuthRedirectPending();
+          authInFlightRef.current = false;
+          setSigningIn(false);
+          const resolved = resolveFirebaseAuthError(err, {
+            hostname: window.location.hostname,
+            inIframe: false,
+            projectId: FIREBASE_RUNTIME_INFO.projectId,
+            authDomain: FIREBASE_RUNTIME_INFO.authDomain,
+            method: 'redirect',
+          });
+          console.error('Firebase Auth getRedirectResult error:', resolved.code, err);
+          setAuthError(resolved.message);
+          if (resolved.canTryPopupFallback) {
+            setShowPopupFallback(true);
+          }
+        })
+        .finally(() => {
+          if (redirectTimeoutId !== null) {
+            clearTimeout(redirectTimeoutId);
+            redirectTimeoutId = null;
+          }
+          if (!active) return;
+          redirectSettled = true;
+          finalizeStartupIfReady();
+        });
+    }
+
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+      authenticatedUser = fbUser;
+      setUser(fbUser);
+
+      if (fbUser) {
+        hadPendingRedirectRef.current = false;
+        clearAuthRedirectPending();
+        authInFlightRef.current = false;
+        setSigningIn(false);
+        await loadProfileOnce(fbUser);
       } else {
+        profileLoadUidRef.current = null;
         setProfile(null);
         setRawQrCodes([]);
         setScanCounters({});
@@ -140,9 +271,18 @@ function MainApp() {
         setScanEvents([]);
         setActivityLogs([]);
       }
-      setAuthReady(true);
+
+      authStateSettled = true;
+      finalizeStartupIfReady();
     });
-    return () => unsub();
+
+    return () => {
+      active = false;
+      if (redirectTimeoutId !== null) {
+        clearTimeout(redirectTimeoutId);
+      }
+      unsub();
+    };
   }, []);
 
   // Attach owner-scoped Firestore real-time listeners strictly AFTER auth is ready
@@ -188,47 +328,80 @@ function MainApp() {
   }, [profile?.customBaseUrl, infraConfig?.publicQrBaseUrl]);
 
   const handleSignIn = async () => {
+    if (authInFlightRef.current || signingIn || resolvingRedirect) return;
+    authInFlightRef.current = true;
     setAuthError(null);
     setSigningIn(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const resolved = resolveFirebaseAuthError(err);
-      console.error('Firebase Auth signInWithPopup error:', resolved.code, err);
 
-      if (resolved.shouldFallbackToRedirect && !isEmbeddedInIframe()) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          const redirectResolved = resolveFirebaseAuthError(redirectErr);
-          console.error('Firebase Auth signInWithRedirect fallback error:', redirectResolved.code, redirectErr);
-          setAuthError(redirectResolved.message);
-          return;
-        }
+    const inIframe = isEmbeddedInIframe();
+    const method = choosePrimaryAuthMethod(inIframe);
+
+    try {
+      await ensureAuthPersistence();
+
+      if (method === 'redirect') {
+        setSigningInLabel('Redirecionando para o Google...');
+        markAuthRedirectPending();
+        await signInWithRedirect(auth, googleProvider);
+        // Browser navigates to Google; keep lock active until unload or bfcache restore
+        return;
       }
 
+      setSigningInLabel('Autenticando...');
+      await signInWithPopup(auth, googleProvider);
+      authInFlightRef.current = false;
+      setSigningIn(false);
+    } catch (err) {
+      if (method === 'redirect') {
+        clearAuthRedirectPending();
+      }
+      const resolved = resolveFirebaseAuthError(err, {
+        hostname: window.location.hostname,
+        inIframe,
+        projectId: FIREBASE_RUNTIME_INFO.projectId,
+        authDomain: FIREBASE_RUNTIME_INFO.authDomain,
+        method,
+      });
+      console.error(`Firebase Auth ${method} error:`, resolved.code, err);
       setAuthError(resolved.message);
-    } finally {
+      if (resolved.canTryPopupFallback) {
+        setShowPopupFallback(true);
+      }
+      authInFlightRef.current = false;
       setSigningIn(false);
     }
   };
 
-  const handleSignInRedirect = async () => {
-    if (isEmbeddedInIframe()) return;
+  const handleSignInPopupFallback = async () => {
+    if (authInFlightRef.current || signingIn || resolvingRedirect) return;
+    authInFlightRef.current = true;
     setAuthError(null);
     setSigningIn(true);
+    setSigningInLabel('Abrindo janela do Google...');
+    clearAuthRedirectPending();
+
     try {
-      await signInWithRedirect(auth, googleProvider);
+      await ensureAuthPersistence();
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const resolved = resolveFirebaseAuthError(err);
-      console.error('Firebase Auth signInWithRedirect error:', resolved.code, err);
+      const resolved = resolveFirebaseAuthError(err, {
+        hostname: window.location.hostname,
+        inIframe: isEmbeddedInIframe(),
+        projectId: FIREBASE_RUNTIME_INFO.projectId,
+        authDomain: FIREBASE_RUNTIME_INFO.authDomain,
+        method: 'popup',
+      });
+      console.error('Firebase Auth popup fallback error:', resolved.code, err);
       setAuthError(resolved.message);
+    } finally {
+      authInFlightRef.current = false;
       setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
+    clearAuthRedirectPending();
+    profileLoadUidRef.current = null;
     await signOut(auth);
     setActivePage('dashboard');
   };
@@ -250,7 +423,7 @@ function MainApp() {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || resolvingRedirect) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8F9FB] dark:bg-[#09090B] gap-4 p-6">
         <div className="bg-black px-5 py-3 rounded-xl">
@@ -262,7 +435,9 @@ function MainApp() {
           />
         </div>
         <p className="text-sm text-[#667085] dark:text-[#8E95A5]">
-          Conectando ao Firebase Firestore...
+          {resolvingRedirect
+            ? 'Concluindo autenticação com Google...'
+            : 'Conectando ao Firebase Firestore...'}
         </p>
       </div>
     );
@@ -272,9 +447,11 @@ function MainApp() {
     return (
       <LoginView
         onSignIn={handleSignIn}
-        onSignInRedirect={!isEmbeddedInIframe() ? handleSignInRedirect : undefined}
+        onSignInPopupFallback={!isEmbeddedInIframe() ? handleSignInPopupFallback : undefined}
         signingIn={signingIn}
+        signingInLabel={signingInLabel}
         error={authError}
+        showPopupFallback={showPopupFallback}
         theme={theme}
         onToggleTheme={handleToggleTheme}
       />

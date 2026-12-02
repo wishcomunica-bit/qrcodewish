@@ -1,55 +1,116 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTH_REDIRECT_TTL_MS,
+  buildEmptyRedirectReturnMessage,
+  choosePrimaryAuthMethod,
+  cleanAuthDomain,
   cleanEnvValue,
+  clearAuthRedirectPending,
   extractFirebaseAuthErrorCode,
+  hasRecentAuthRedirectPending,
+  markAuthRedirectPending,
   resolveFirebaseAuthError,
+  resolveProfileLoadError,
+  type StorageLike,
 } from './authErrors';
 
-test('cleanEnvValue trims whitespace and removes accidental wrapping quotes', () => {
-  assert.equal(cleanEnvValue(' "AIzaSyExampleKey" '), 'AIzaSyExampleKey');
-  assert.equal(cleanEnvValue("'meu-projeto.firebaseapp.com'"), 'meu-projeto.firebaseapp.com');
-  assert.equal(cleanEnvValue('plain-value'), 'plain-value');
-  assert.equal(cleanEnvValue(undefined), '');
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k)! : null),
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
+
+test('cleanEnvValue and cleanAuthDomain sanitize quotes, spaces, protocols, and paths', () => {
+  assert.equal(cleanEnvValue('  "AIzaSyTestKey"  '), 'AIzaSyTestKey');
+  assert.equal(cleanEnvValue("'serene-ring.firebaseapp.com'"), 'serene-ring.firebaseapp.com');
+  assert.equal(cleanAuthDomain(' https://qrcodewish.firebaseapp.com/ '), 'qrcodewish.firebaseapp.com');
+  assert.equal(cleanAuthDomain('"http://meu-app.firebaseapp.com/__/auth/handler"'), 'meu-app.firebaseapp.com');
+  assert.equal(cleanAuthDomain(''), '');
 });
 
-test('resolveFirebaseAuthError classifies unauthorized-domain, popup-blocked, operation-not-allowed, and iframe rules', () => {
+test('choosePrimaryAuthMethod prefers redirect outside iframes and popup inside iframes', () => {
+  assert.equal(choosePrimaryAuthMethod(false), 'redirect');
+  assert.equal(choosePrimaryAuthMethod(true), 'popup');
+});
+
+test('redirect pending marker tracks active redirect within TTL and clears cleanly', () => {
+  const store = createMemoryStorage();
+  const t0 = 1_700_000_000_000;
+
+  assert.equal(hasRecentAuthRedirectPending(store, t0), false);
+  markAuthRedirectPending(store, t0);
+  assert.equal(hasRecentAuthRedirectPending(store, t0 + 10_000), true);
+  assert.equal(hasRecentAuthRedirectPending(store, t0 + AUTH_REDIRECT_TTL_MS + 1), false);
+
+  clearAuthRedirectPending(store);
+  assert.equal(hasRecentAuthRedirectPending(store, t0 + 1_000), false);
+});
+
+test('extractFirebaseAuthErrorCode reads FirebaseError code or parses error message', () => {
+  assert.equal(extractFirebaseAuthErrorCode({ code: 'auth/unauthorized-domain' }), 'auth/unauthorized-domain');
+  assert.equal(
+    extractFirebaseAuthErrorCode(new Error('Firebase: Error (auth/operation-not-allowed).')),
+    'auth/operation-not-allowed'
+  );
+  assert.equal(extractFirebaseAuthErrorCode(new Error('Unknown failure')), 'auth/unknown');
+});
+
+test('resolveFirebaseAuthError reports exact cause, projectId, and hostname without hiding errors', () => {
   const unauth = resolveFirebaseAuthError(
-    { code: 'auth/unauthorized-domain', message: 'Firebase: Error (auth/unauthorized-domain).' },
-    'meu-app.vercel.app',
-    false
+    { code: 'auth/unauthorized-domain' },
+    {
+      hostname: 'qrcodewish.vercel.app',
+      inIframe: false,
+      projectId: 'meu-projeto',
+      authDomain: 'meu-projeto.firebaseapp.com',
+      method: 'redirect',
+    }
   );
   assert.equal(unauth.code, 'auth/unauthorized-domain');
-  assert.equal(unauth.shouldFallbackToRedirect, false);
-  assert.ok(unauth.message.includes('meu-app.vercel.app'));
-  assert.ok(unauth.message.includes('Authorized domains'));
+  assert.match(unauth.message, /qrcodewish\.vercel\.app/);
+  assert.match(unauth.message, /meu-projeto/);
+  assert.match(unauth.message, /Authorized domains/);
+  assert.equal(unauth.canTryPopupFallback, false);
 
-  // Outside iframe: popup-blocked triggers automatic redirect fallback
-  const popupBlockedTop = resolveFirebaseAuthError(
+  const webStorage = resolveFirebaseAuthError(
+    { code: 'auth/missing-initial-state' },
+    { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'redirect' }
+  );
+  assert.equal(webStorage.canTryPopupFallback, true);
+  assert.match(webStorage.message, /auth\/missing-initial-state/);
+
+  const popupBlocked = resolveFirebaseAuthError(
     { code: 'auth/popup-blocked' },
-    'meu-app.vercel.app',
-    false
+    { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'popup' }
   );
-  assert.equal(popupBlockedTop.shouldFallbackToRedirect, true);
+  assert.equal(popupBlocked.canTryRedirectFallback, true);
+  assert.match(popupBlocked.message, /auth\/popup-blocked/);
 
-  // Inside AI Studio iframe: popup-blocked must NOT redirect inside iframe
-  const popupBlockedIframe = resolveFirebaseAuthError(
-    { code: 'auth/popup-blocked' },
-    'ais-dev.run.app',
-    true
+  const refererBlocked = resolveFirebaseAuthError(
+    new Error('Firebase: Error (auth/requests-from-referer-https://qrcodewish.vercel.app-are-blocked).'),
+    { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'redirect' }
   );
-  assert.equal(popupBlockedIframe.shouldFallbackToRedirect, false);
+  assert.match(refererBlocked.message, /HTTP referer/);
+});
 
-  const disabledProvider = resolveFirebaseAuthError(
-    new Error('Firebase: Error (auth/operation-not-allowed).'),
-    'meu-app.vercel.app',
-    false
+test('buildEmptyRedirectReturnMessage and resolveProfileLoadError return clear actionable messages', () => {
+  const emptyRedirectMsg = buildEmptyRedirectReturnMessage(
+    'qrcodewish.vercel.app',
+    'serene-ring-xf900.firebaseapp.com'
   );
-  assert.equal(disabledProvider.code, 'auth/operation-not-allowed');
-  assert.ok(disabledProvider.message.includes('Sign-in method'));
+  assert.match(emptyRedirectMsg, /qrcodewish\.vercel\.app/);
+  assert.match(emptyRedirectMsg, /janela popup/i);
 
-  assert.equal(
-    extractFirebaseAuthErrorCode(new Error('Firebase: Error (auth/invalid-api-key).')),
-    'auth/invalid-api-key'
+  const permErr = resolveProfileLoadError(
+    new Error(JSON.stringify({ error: 'FirebaseError: Missing or insufficient permissions.' }))
   );
+  assert.match(permErr, /permission-denied/);
 });

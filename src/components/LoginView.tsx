@@ -3,18 +3,22 @@ import { OFFICIAL_LOGO_URL, type ThemeMode } from '../types';
 
 interface LoginViewProps {
   onSignIn: () => void;
-  onSignInRedirect?: () => void;
+  onSignInPopupFallback?: () => void;
   signingIn: boolean;
+  signingInLabel?: string;
   error: string | null;
+  showPopupFallback?: boolean;
   theme: ThemeMode;
   onToggleTheme: () => void;
 }
 
 export function LoginView({
   onSignIn,
-  onSignInRedirect,
+  onSignInPopupFallback,
   signingIn,
+  signingInLabel = 'Autenticando...',
   error,
+  showPopupFallback = false,
   theme,
   onToggleTheme,
 }: LoginViewProps) {
@@ -111,37 +115,40 @@ export function LoginView({
                 {error && (
                   <div
                     role="alert"
-                    className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 leading-relaxed"
+                    className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 leading-relaxed break-words"
                   >
                     {error}
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={onSignIn}
-                  disabled={signingIn}
-                  className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold text-white bg-[#1060F0] hover:bg-[#0D50CE] disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="currentColor"
-                      d="M21.35 11.1h-9.18v2.92h5.27c-.23 1.48-1.69 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.08 14.69 3.1 12.17 3.1 6.97 3.1 2.75 7.31 2.75 12.5s4.22 9.4 9.42 9.4c5.43 0 9.04-3.82 9.04-9.2 0-.62-.07-1.09-.16-1.6z"
-                    />
-                  </svg>
-                  <span>{signingIn ? 'Autenticando...' : 'Entrar com Google'}</span>
-                </button>
-
-                {onSignInRedirect && error && (
+                <div className="space-y-2.5">
                   <button
                     type="button"
-                    onClick={onSignInRedirect}
+                    onClick={onSignIn}
                     disabled={signingIn}
-                    className="w-full px-4 py-2.5 rounded-lg text-xs font-medium text-[#1060F0] dark:text-[#60A5FA] border border-[#1060F0]/30 hover:bg-[#1060F0]/5 disabled:opacity-60 transition-colors cursor-pointer"
+                    aria-busy={signingIn}
+                    className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-lg text-sm font-semibold text-white bg-[#1060F0] hover:bg-[#0D50CE] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
-                    Problemas com popup? Entrar por redirecionamento
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M21.35 11.1h-9.18v2.92h5.27c-.23 1.48-1.69 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.08 14.69 3.1 12.17 3.1 6.97 3.1 2.75 7.31 2.75 12.5s4.22 9.4 9.42 9.4c5.43 0 9.04-3.82 9.04-9.2 0-.62-.07-1.09-.16-1.6z"
+                      />
+                    </svg>
+                    <span>{signingIn ? signingInLabel : 'Entrar com Google'}</span>
                   </button>
-                )}
+
+                  {onSignInPopupFallback && (showPopupFallback || Boolean(error)) && (
+                    <button
+                      type="button"
+                      onClick={onSignInPopupFallback}
+                      disabled={signingIn}
+                      className="w-full px-4 py-2.5 rounded-lg text-xs font-medium text-[#1060F0] dark:text-[#60A5FA] border border-[#1060F0]/30 hover:bg-[#1060F0]/5 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Entrar com janela popup
+                    </button>
+                  )}
+                </div>
 
                 <p className="text-xs text-[#667085] dark:text-[#8E95A5] leading-relaxed">
                   Seus dados, preferências visuais, histórico de redirecionamentos e estatísticas são isolados por conta no Firebase Firestore.

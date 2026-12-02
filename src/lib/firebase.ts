@@ -1,12 +1,17 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import appletConfig from '../../firebase-applet-config.json';
-import { cleanEnvValue } from '../utils/authErrors';
+import { cleanAuthDomain, cleanEnvValue } from '../utils/authErrors';
 
 const firebaseConfig = {
   apiKey: cleanEnvValue(import.meta.env.VITE_FIREBASE_API_KEY) || appletConfig.apiKey,
-  authDomain: cleanEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || appletConfig.authDomain,
+  authDomain: cleanAuthDomain(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || appletConfig.authDomain,
   projectId: cleanEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID) || appletConfig.projectId,
   storageBucket: cleanEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) || appletConfig.storageBucket,
   messagingSenderId:
@@ -26,8 +31,23 @@ export const auth = getAuth(firebaseApp);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+let authPersistencePromise: Promise<void> | null = null;
+
+/**
+ * Ensures Firebase Auth persists the session across redirect roundtrips and page reloads.
+ */
+export function ensureAuthPersistence(): Promise<void> {
+  if (!authPersistencePromise) {
+    authPersistencePromise = setPersistence(auth, browserLocalPersistence).catch((err) => {
+      console.warn('Não foi possível definir browserLocalPersistence no Firebase Auth:', err);
+    });
+  }
+  return authPersistencePromise;
+}
+
 export const FIREBASE_RUNTIME_INFO = {
   projectId: firebaseConfig.projectId,
+  authDomain: firebaseConfig.authDomain,
   firestoreDatabaseId,
 };
 
