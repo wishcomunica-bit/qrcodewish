@@ -61,19 +61,43 @@ function appendApiKey(url: string, apiKey: string): string {
   return `${url}${sep}key=${encodeURIComponent(apiKey)}`;
 }
 
+interface FirestoreRestValue {
+  stringValue?: string;
+  booleanValue?: boolean;
+}
+
 interface FirestoreRestDocument {
-  fields?: Record<string, { stringValue?: string }>;
+  fields?: Record<string, FirestoreRestValue>;
 }
 
 function readStringField(doc: FirestoreRestDocument, key: string): string {
   const val = doc.fields?.[key]?.stringValue;
-  return typeof val === 'string' ? val : '';
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function resolveTargetUrlField(doc: FirestoreRestDocument): string {
+  const keys = ['targetUrl', 'destinationUrl', 'redirectUrl', 'url', 'destination'];
+  for (const key of keys) {
+    const value = readStringField(doc, key);
+    if (value) return value;
+  }
+  return '';
+}
+
+function resolveStatusField(doc: FirestoreRestDocument): string {
+  const rawStatus = readStringField(doc, 'status');
+  if (rawStatus) return rawStatus.toLowerCase();
+  const activeBool = doc.fields?.active?.booleanValue;
+  if (typeof activeBool === 'boolean') {
+    return activeBool ? 'active' : 'disabled';
+  }
+  return '';
 }
 
 /**
  * Single direct document GET by ID (`publicRedirects/{slug}`) via Firestore REST API v1.
  * - Zero heavy SDK initialization, zero WebChannel handshake, zero collection scans.
- * - Requests only the 5 minimal fields needed for redirect resolution via `mask.fieldPaths`.
+ * - Supports primary schema fields (`targetUrl`, `status`) and legacy field fallbacks safely.
  * - Enforces `firestore.rules` identically (`allow get: if isValidSlug(slug)`, `allow list: if false`).
  */
 export async function fetchPublicRedirectFast(
@@ -86,9 +110,7 @@ export async function fetchPublicRedirectFast(
   }
 
   const dbPath = buildDatabasePath(config);
-  const fieldsMask =
-    'mask.fieldPaths=slug&mask.fieldPaths=qrId&mask.fieldPaths=ownerId&mask.fieldPaths=targetUrl&mask.fieldPaths=status';
-  const rawUrl = `${FIRESTORE_REST_ORIGIN}/${dbPath}/documents/publicRedirects/${encodeURIComponent(slug)}?${fieldsMask}`;
+  const rawUrl = `${FIRESTORE_REST_ORIGIN}/${dbPath}/documents/publicRedirects/${encodeURIComponent(slug)}`;
   const url = appendApiKey(rawUrl, config.apiKey);
 
   const response = await fetch(url, {
@@ -112,8 +134,8 @@ export async function fetchPublicRedirectFast(
     slug: readStringField(payload, 'slug') || slug,
     qrId: readStringField(payload, 'qrId'),
     ownerId: readStringField(payload, 'ownerId'),
-    targetUrl: readStringField(payload, 'targetUrl'),
-    status: readStringField(payload, 'status'),
+    targetUrl: resolveTargetUrlField(payload),
+    status: resolveStatusField(payload),
   };
 }
 

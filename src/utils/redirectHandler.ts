@@ -22,21 +22,45 @@ export function isValidRedirectSlug(slug: string): boolean {
 }
 
 /**
- * Strictly validates that a redirect destination uses http: or https:,
+ * Normalizes and strictly validates that a redirect destination uses http: or https:,
  * contains no whitespace or CRLF characters (blocking header injection),
  * and parses cleanly with the WHATWG URL parser.
+ * For legacy documents that stored a bare domain (e.g. "www.google.com"), safely prefixes https://.
  */
-export function isSafeHttpTargetUrl(raw: string): boolean {
+export function normalizeSafeHttpTargetUrl(raw: string): string | null {
   const trimmed = String(raw || '').trim();
   if (!trimmed || trimmed.length > 2048 || /[\r\n\s]/.test(trimmed)) {
-    return false;
+    return null;
   }
+
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+    if (candidate.startsWith('//') || !candidate.includes('.')) {
+      return null;
+    }
+    candidate = `https://${candidate}`;
+  }
+
   try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (!parsed.hostname) {
+      return null;
+    }
+    return candidate;
   } catch {
+    return null;
+  }
+}
+
+export function isSafeHttpTargetUrl(raw: string): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
     return false;
   }
+  return normalizeSafeHttpTargetUrl(trimmed) !== null;
 }
 
 /**
@@ -52,16 +76,17 @@ export function resolveDirectQrRedirect(
     return { status: 404, location: null };
   }
 
-  if (record.status !== 'active') {
+  const normalizedStatus = String(record.status || '').trim().toLowerCase();
+  if (normalizedStatus !== 'active') {
     return { status: 404, location: null };
   }
 
-  const targetUrl = String(record.targetUrl || '').trim();
-  if (!isSafeHttpTargetUrl(targetUrl)) {
+  const safeTarget = normalizeSafeHttpTargetUrl(String(record.targetUrl || ''));
+  if (!safeTarget) {
     return { status: 404, location: null };
   }
 
-  return { status: 307, location: targetUrl };
+  return { status: 307, location: safeTarget };
 }
 
 export interface MinimalHttpRequest {

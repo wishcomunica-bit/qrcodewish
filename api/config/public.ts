@@ -1,5 +1,6 @@
-import appletConfig from '../../firebase-applet-config.json';
-import { isAiStudioHost } from '../../src/utils/validation';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 interface VercelRequest {
   headers: Record<string, string | string[] | undefined>;
@@ -9,12 +10,6 @@ interface VercelResponse {
   status: (code: number) => VercelResponse;
   setHeader: (name: string, value: string) => void;
   json: (body: unknown) => void;
-}
-
-function normalizeOrigin(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 function stripEnv(raw: string | undefined): string {
@@ -29,6 +24,48 @@ function stripEnv(raw: string | undefined): string {
   return trimmed;
 }
 
+function normalizeOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+}
+
+function isAiStudioHost(raw: string): boolean {
+  const value = String(raw || '').trim().toLowerCase();
+  if (!value) return false;
+  let host = value;
+  try {
+    host = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.toLowerCase();
+  } catch {
+    host = value.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+  }
+  return (
+    host === 'aistudio.google.com' ||
+    host.endsWith('.aistudio.google.com') ||
+    /^ais-(dev|pre)-[a-z0-9-]+\.(?:[a-z0-9-]+\.)*run\.app$/i.test(host)
+  );
+}
+
+function loadAppletConfig(): Partial<{ projectId: string; firestoreDatabaseId: string }> {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', '..', 'firebase-applet-config.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      }
+    } catch {
+      // Try next path
+    }
+  }
+  return {};
+}
+
+const appletConfig = loadAppletConfig();
+
 export default function handler(req: VercelRequest, res: VercelResponse) {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
@@ -41,7 +78,6 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
   if (configuredBase && !configuredBase.includes('seudominio.com') && !isAiStudioHost(configuredBase)) {
     publicQrBaseUrl = configuredBase;
   } else if (vercelProdBase && !isAiStudioHost(vercelProdBase)) {
-    // Official canonical Vercel production domain (never temporary preview deployment URLs)
     publicQrBaseUrl = vercelProdBase;
   } else if (requestOrigin && !isAiStudioHost(requestOrigin)) {
     publicQrBaseUrl = requestOrigin;
@@ -57,7 +93,8 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
     publicQrBaseUrl,
     cloudinaryConfigured,
     cloudinaryCloudName: cloudinaryConfigured ? cloudName : '',
-    firebaseProjectId: stripEnv(process.env.VITE_FIREBASE_PROJECT_ID) || appletConfig.projectId || '',
+    firebaseProjectId:
+      stripEnv(process.env.VITE_FIREBASE_PROJECT_ID) || appletConfig.projectId || 'qrcode-15add',
     firestoreDatabaseId:
       stripEnv(process.env.VITE_FIREBASE_DATABASE_ID) || appletConfig.firestoreDatabaseId || '(default)',
   });

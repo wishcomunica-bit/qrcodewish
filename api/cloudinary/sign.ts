@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
-import appletConfig from '../../firebase-applet-config.json';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 interface VercelRequest {
   method?: string;
@@ -11,6 +13,27 @@ interface VercelResponse {
   json: (body: unknown) => void;
 }
 
+function loadAppletApiKey(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', '..', 'firebase-applet-config.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { apiKey?: string };
+        if (parsed.apiKey) return String(parsed.apiKey).trim();
+      }
+    } catch {
+      // Try next path
+    }
+  }
+  return '';
+}
+
+const fallbackApiKey = loadAppletApiKey();
+
 async function verifyToken(authHeader: string | undefined): Promise<{ uid: string } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
@@ -18,7 +41,7 @@ async function verifyToken(authHeader: string | undefined): Promise<{ uid: strin
     .trim()
     .replace(/^(['"])(.*)\1$/, '$2')
     .trim();
-  const apiKey = envApiKey || appletConfig.apiKey;
+  const apiKey = envApiKey || fallbackApiKey;
   if (!idToken || !apiKey) return null;
   try {
     const r = await fetch(

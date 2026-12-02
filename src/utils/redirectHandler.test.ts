@@ -263,3 +263,212 @@ test('End-to-end curl verification: single-hop 307, non-blocking async analytics
     destServer.close();
   }
 });
+
+test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagram update, legacy fields, and Vercel ESM handler', async () => {
+  const { default: vercelRedirectHandler } = await import('../../api/redirect');
+  const { default: vercelPublicConfigHandler } = await import('../../api/config/public');
+  const { formatPermanentQrUrl } = await import('./validation');
+  const { buildQrMatrix, buildQrSvg } = await import('./qrEngine');
+
+  // 1. Verify /api/config/public runs cleanly without crashing and targets qrcode-15add / (default)
+  let configStatus = 0;
+  let configBody: Record<string, unknown> = {};
+  vercelPublicConfigHandler(
+    { headers: { host: 'qrcodewish.vercel.app', 'x-forwarded-proto': 'https' } },
+    {
+      status: (c: number) => {
+        configStatus = c;
+        return {
+          status: () => { throw new Error('unexpected'); },
+          setHeader: () => {},
+          json: (b: unknown) => {
+            configBody = b as Record<string, unknown>;
+          },
+        };
+      },
+      setHeader: () => {},
+      json: (b: unknown) => {
+        configBody = b as Record<string, unknown>;
+      },
+    }
+  );
+  assert.equal(configStatus, 200);
+  assert.equal(configBody.firebaseProjectId, 'qrcode-15add');
+  assert.equal(configBody.firestoreDatabaseId, '(default)');
+  assert.equal(configBody.publicQrBaseUrl, 'https://qrcodewish.vercel.app');
+
+  // 2. Mock Firestore REST responses for 3+ distinct QR codes (including legacy field names & schemeless URL)
+  const firestoreDocs = new Map<
+    string,
+    { fields: Record<string, { stringValue?: string; booleanValue?: boolean }> }
+  >([
+    [
+      'gQ7k2',
+      {
+        fields: {
+          slug: { stringValue: 'gQ7k2' },
+          qrId: { stringValue: 'qr_1' },
+          ownerId: { stringValue: 'owner_1' },
+          status: { stringValue: 'active' },
+          targetUrl: { stringValue: 'https://www.google.com' },
+        },
+      },
+    ],
+    [
+      'mR9p4',
+      {
+        fields: {
+          slug: { stringValue: 'mR9p4' },
+          qrId: { stringValue: 'qr_2' },
+          ownerId: { stringValue: 'owner_1' },
+          status: { stringValue: 'active' },
+          targetUrl: { stringValue: 'https://www.youtube.com' },
+        },
+      },
+    ],
+    [
+      'leg88x',
+      {
+        fields: {
+          slug: { stringValue: 'leg88x' },
+          qrId: { stringValue: 'qr_legacy' },
+          ownerId: { stringValue: 'owner_1' },
+          active: { booleanValue: true },
+          destinationUrl: { stringValue: 'www.google.com' },
+        },
+      },
+    ],
+  ]);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/documents/publicRedirects/')) {
+      assert.ok(url.includes('/projects/qrcode-15add/databases/(default)/'), `Must target qrcode-15add/(default), got ${url}`);
+      const slugMatch = url.match(/\/documents\/publicRedirects\/([^?]+)/);
+      const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : '';
+      const doc = firestoreDocs.get(slug);
+      if (!doc) {
+        return new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 });
+      }
+      return new Response(JSON.stringify(doc), { status: 200 });
+    }
+    if (url.includes('/documents:commit')) {
+      return new Response(JSON.stringify({ writeResults: [] }), { status: 200 });
+    }
+    return new Response('not mocked', { status: 500 });
+  }) as typeof fetch;
+
+  async function invokeRedirect(slugOrUrl: { query?: Record<string, string>; url?: string }) {
+    const headers: Record<string, string> = {};
+    let statusCode = 0;
+    let body = '';
+    const resObj = {
+      setHeader: (name: string, value: string) => {
+        headers[name.toLowerCase()] = value;
+      },
+      status: (code: number) => {
+        statusCode = code;
+        return resObj;
+      },
+      send: (text: string) => {
+        body = text;
+      },
+      end: (text?: string) => {
+        if (text) body = text;
+      },
+    };
+    await vercelRedirectHandler(
+      {
+        method: 'GET',
+        url: slugOrUrl.url || `/q/${slugOrUrl.query?.slug || ''}`,
+        query: slugOrUrl.query,
+        headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
+      },
+      resObj
+    );
+    return { statusCode, headers, body };
+  }
+
+  try {
+    // Teste 1 — Redirecionamento normal (Google)
+    const permBefore = formatPermanentQrUrl('https://qrcodewish.vercel.app', 'gQ7k2');
+    assert.equal(permBefore, 'https://qrcodewish.vercel.app/q/gQ7k2');
+    const t1 = await invokeRedirect({ query: { slug: 'gQ7k2' } });
+    assert.equal(t1.statusCode, 307);
+    assert.equal(t1.headers['location'], 'https://www.google.com');
+    assert.match(t1.headers['cache-control'], /no-store/);
+
+    // Teste 2 & 3 — Alteração de destino (Google -> Instagram) preservando endereço permanente idêntico
+    firestoreDocs.set('gQ7k2', {
+      fields: {
+        ...firestoreDocs.get('gQ7k2')!.fields,
+        targetUrl: { stringValue: 'https://www.instagram.com' },
+      },
+    });
+    const permAfter = formatPermanentQrUrl('https://qrcodewish.vercel.app', 'gQ7k2');
+    assert.equal(permAfter, permBefore, 'Permanent URL must remain identical after target update');
+    const t2 = await invokeRedirect({ query: { slug: 'gQ7k2' } });
+    assert.equal(t2.statusCode, 307);
+    assert.equal(t2.headers['location'], 'https://www.instagram.com');
+
+    // Teste 4 — Novo QR Code + extração por path (incluindo trailing slash /q/new9K/)
+    firestoreDocs.set('new9K', {
+      fields: {
+        slug: { stringValue: 'new9K' },
+        qrId: { stringValue: 'qr_new' },
+        ownerId: { stringValue: 'owner_1' },
+        status: { stringValue: 'active' },
+        targetUrl: { stringValue: 'https://www.google.com/maps' },
+      },
+    });
+    const t4 = await invokeRedirect({ url: '/q/new9K/' });
+    assert.equal(t4.statusCode, 307);
+    assert.equal(t4.headers['location'], 'https://www.google.com/maps');
+
+    // Teste 5 — Desativação retorna HTTP 404 sem cabeçalho Location
+    firestoreDocs.set('mR9p4', {
+      fields: {
+        ...firestoreDocs.get('mR9p4')!.fields,
+        status: { stringValue: 'disabled' },
+        targetUrl: { stringValue: '' },
+      },
+    });
+    const t5 = await invokeRedirect({ query: { slug: 'mR9p4' } });
+    assert.equal(t5.statusCode, 404);
+    assert.equal(t5.headers['location'], undefined);
+
+    // Teste 6 — Universalidade (modelos visuais distintos + compatibilidade legado destinationUrl/active)
+    const legacyRes = await invokeRedirect({ query: { slug: 'leg88x' } });
+    assert.equal(legacyRes.statusCode, 307);
+    assert.equal(legacyRes.headers['location'], 'https://www.google.com');
+
+    const models: Array<{ model: 'classic' | 'rounded_corners'; moduleThickness: 'standard' | 'reinforced' | 'extra_reinforced' }> = [
+      { model: 'classic', moduleThickness: 'standard' },
+      { model: 'classic', moduleThickness: 'reinforced' },
+      { model: 'rounded_corners', moduleThickness: 'extra_reinforced' },
+    ];
+    for (const cfg of models) {
+      const permanentUrl = formatPermanentQrUrl('https://qrcodewish.vercel.app', 'gQ7k2');
+      const appearance = {
+        model: cfg.model,
+        moduleThickness: cfg.moduleThickness,
+        fgColor: '#000000',
+        bgColor: '#FFFFFF',
+        transparentBg: false,
+        errorCorrection: 'H' as const,
+        marginModules: 4,
+        logoId: '',
+        logoUrl: '',
+        logoSizeRatio: 0.2,
+        logoPaddingModules: 1,
+      };
+      const matrix = buildQrMatrix(permanentUrl, appearance);
+      assert.ok(matrix.size >= 21);
+      const svg = buildQrSvg(permanentUrl, appearance);
+      assert.ok(svg.includes('<svg') && svg.includes('</svg>'));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
