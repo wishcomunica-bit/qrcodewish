@@ -1,0 +1,6 @@
+{
+  "name": "QR CODE DINÂMICO",
+  "description": "Plataforma profissional de criação, personalização, gerenciamento, exportação vetorial e monitoramento de QR Codes dinâmicos com redirecionamento permanente.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

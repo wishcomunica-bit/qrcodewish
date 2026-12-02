@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account preferences, theme, and auto-saved default QR appearance.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "customBaseUrl": { "type": "string", "maxLength": 256 },
+        "defaultAppearance": { "type": "object", "description": "Default QR visual configuration including model, moduleThickness (standard|reinforced|extra_reinforced), colors, margin, and logo settings." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "theme", "customBaseUrl", "defaultAppearance", "createdAt", "updatedAt"]
+    },
+    "QrCode": {
+      "title": "QrCode",
+      "description": "Dynamic QR code entity owned by an authenticated user with immutable permanent slug.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "internalCode": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "targetUrl": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["active", "disabled", "archived"] },
+        "appearance": { "type": "object", "description": "QR visual configuration including model, optional moduleThickness (standard|reinforced|extra_reinforced), colors, margin, and logo settings." },
+        "scanExperience": { "type": "object", "description": "Optional individual scan behavior: direct redirect or customizable interstitial page with title, description, CTA button text, and optional auto-redirect interval." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "internalCode", "category", "description", "slug", "targetUrl", "status", "appearance", "createdAt", "updatedAt"]
+    },
+    "PublicRedirect": {
+      "title": "PublicRedirect",
+      "description": "Minimal public redirect document keyed by immutable permanent slug, without admin PII.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "targetUrl": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["active", "disabled", "archived"] },
+        "scanExperience": { "type": "object", "description": "Optional public interstitial page configuration synced atomically with the parent QR code." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "qrId", "ownerId", "productName", "targetUrl", "status", "updatedAt"]
+    },
+    "UsedSlug": {
+      "title": "UsedSlug",
+      "description": "Immutable tombstone guaranteeing generated QR slugs are never reused.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "ownerId", "createdAt"]
+    },
+    "QrScanCounter": {
+      "title": "QrScanCounter",
+      "description": "Efficient per-QR scan counter doc supporting atomic increment on public scan without leaking counts publicly.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalScans": { "type": "number" },
+        "lastScannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "qrId", "ownerId", "totalScans", "lastScannedAt"]
+    },
+    "LogoAsset": {
+      "title": "LogoAsset",
+      "description": "Reusable logo asset stored in Cloudinary and indexed in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "secureUrl": { "type": "string", "minLength": 10, "maxLength": 2048 },
+        "publicId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "format": { "type": "string", "enum": ["png", "svg", "jpg", "jpeg"] },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "bytes": { "type": "number" },
+        "hasAlpha": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "secureUrl", "publicId", "format", "width", "height", "bytes", "hasAlpha", "createdAt", "updatedAt"]
+    },
+    "RedirectHistory": {
+      "title": "RedirectHistory",
+      "description": "Immutable record of destination URL updates for a dynamic QR code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "qrName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "previousUrl": { "type": "string", "maxLength": 2048 },
+        "newUrl": { "type": "string", "maxLength": 2048 },
+        "changedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "qrId", "slug", "qrName", "previousUrl", "newUrl", "changedAt"]
+    },
+    "ScanEvent": {
+      "title": "ScanEvent",
+      "description": "Non-PII scan event recorded when a dynamic QR code is scanned.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "deviceCategory": { "type": "string", "enum": ["mobile", "tablet", "desktop", "unknown"] },
+        "country": { "type": "string", "maxLength": 64 },
+        "region": { "type": "string", "maxLength": 80 },
+        "dayKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "scannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "qrId", "slug", "deviceCategory", "country", "region", "dayKey", "scannedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable administrative activity audit record owned by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityType": { "type": "string", "enum": ["qrCode", "logo", "settings", "backup"] },
+        "entityName": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "action", "entityType", "entityName", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile, theme, and auto-saved default QR appearance."
+    },
+    "/qrCodes/{qrId}": {
+      "schema": { "$ref": "#/entities/QrCode" },
+      "description": "Dynamic QR codes managed by each authenticated owner."
+    },
+    "/publicRedirects/{slug}": {
+      "schema": { "$ref": "#/entities/PublicRedirect" },
+      "description": "Public single-document lookup table for /q/{slug} permanent redirects."
+    },
+    "/usedSlugs/{slug}": {
+      "schema": { "$ref": "#/entities/UsedSlug" },
+      "description": "Immutable registry of permanently allocated slugs preventing reuse."
+    },
+    "/qrScanCounters/{slug}": {
+      "schema": { "$ref": "#/entities/QrScanCounter" },
+      "description": "Efficient per-QR scan counter supporting atomic +1 increment on redirect."
+    },
+    "/logos/{logoId}": {
+      "schema": { "$ref": "#/entities/LogoAsset" },
+      "description": "User-owned logo library metadata referencing Cloudinary assets."
+    },
+    "/redirectHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/RedirectHistory" },
+      "description": "Immutable history of destination URL edits per QR code."
+    },
+    "/scanEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ScanEvent" },
+      "description": "Non-PII scan events for daily/custom analytics and device/geo breakdown."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Administrative audit trail of user actions."
+    }
+  }
+}

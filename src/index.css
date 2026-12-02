@@ -1,0 +1,57 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Official Brand Colors extracted from ESTAMPA-PEITO.png */
+  --color-brand-blue: #1060F0;
+  --color-brand-blue-hover: #0D50CE;
+  --color-brand-violet: #6030D0;
+  --color-brand-magenta: #C000C0;
+  --color-brand-black: #000000;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Transparent checkerboard background for QR / Logo previews */
+.checkerboard-bg {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(-45deg, #e5e7eb 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5e7eb 75%),
+    linear-gradient(-45deg, transparent 75%, #e5e7eb 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+}
+
+.dark .checkerboard-bg {
+  background-color: #181920;
+  background-image:
+    linear-gradient(45deg, #272935 25%, transparent 25%),
+    linear-gradient(-45deg, #272935 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #272935 75%),
+    linear-gradient(-45deg, transparent 75%, #272935 75%);
+}
+
+/* Subtle brand gradient line accent derived strictly from the official logo */
+.brand-gradient-bar {
+  background: linear-gradient(90deg, #C000C0 0%, #6030D0 52%, #1060F0 100%);
+}

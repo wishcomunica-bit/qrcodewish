@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+/**
+ * Static structural & policy verification suite for firestore.rules
+ * corresponding to the "Dirty Dozen" adversarial payloads in security_spec.md.
+ */
+const rulesPath = fs.existsSync('firestore.rules') ? 'firestore.rules' : 'DRAFT_firestore.rules';
+const rules = fs.readFileSync(rulesPath, 'utf8');
+
+test('Global default-deny safety net is present', () => {
+  assert.match(rules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
+});
+
+test('Rules enforce rules_version 2 and verified email on writes', () => {
+  assert.match(rules, /rules_version = '2';/);
+  assert.match(rules, /request\.auth\.token\.email_verified == true/);
+});
+
+test('All blueprint collections are explicitly matched', () => {
+  const requiredCollections = [
+    'match /users/{userId}',
+    'match /qrCodes/{qrId}',
+    'match /publicRedirects/{slug}',
+    'match /usedSlugs/{slug}',
+    'match /qrScanCounters/{slug}',
+    'match /logos/{logoId}',
+    'match /redirectHistory/{historyId}',
+    'match /scanEvents/{eventId}',
+    'match /activityLogs/{logId}',
+  ];
+  for (const col of requiredCollections) {
+    assert.ok(rules.includes(col), `Missing rule block for ${col}`);
+  }
+});
+
+test('Public redirect prevents list enumeration and enforces safe http/https URLs', () => {
+  assert.match(rules, /match \/publicRedirects\/\{slug\}[\s\S]*?allow list: if false;/);
+  assert.match(rules, /function isSafeTargetUrl\(url\)/);
+  assert.ok(rules.includes("^https?://[^\\\\s]+$"), 'Missing safe http/https regex guard');
+  assert.ok(
+    rules.includes("affectedKeys().hasOnly(['status', 'targetUrl', 'updatedAt'])"),
+    'Missing atomic status+targetUrl update gate for scrubbing disabled redirect destinations'
+  );
+});
+
+test('QR codes enforce atomic batch sync, immutable slug, and terminal archived lock', () => {
+  assert.match(rules, /existsAfter\(\/databases\/\$\(database\)\/documents\/publicRedirects\/\$\(incoming\(\)\.slug\)\)/);
+  assert.match(rules, /existsAfter\(\/databases\/\$\(database\)\/documents\/usedSlugs\/\$\(incoming\(\)\.slug\)\)/);
+  assert.match(rules, /incoming\(\)\.slug == existing\(\)\.slug/);
+  assert.match(rules, /existing\(\)\.status != 'archived'/);
+});
+
+test('Scan counter restricts public updates strictly to +1 atomic increment', () => {
+  assert.match(rules, /incoming\(\)\.totalScans == existing\(\)\.totalScans \+ 1/);
+  assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['totalScans', 'lastScannedAt'\]\)/);
+});
+
+test('No blanket authenticated list reads exist', () => {
+  assert.doesNotMatch(rules, /allow list:\s*if\s*isSignedIn\(\)\s*;/);
+  assert.doesNotMatch(rules, /allow read:\s*if\s*isSignedIn\(\)\s*;/);
+});
+
+test('Appearance validator strictly constrains moduleThickness enum while preserving legacy QR docs', () => {
+  assert.ok(rules.includes("'moduleThickness'"), 'Missing moduleThickness in isValidAppearance allowlist');
+  assert.ok(
+    rules.includes("(!('moduleThickness' in app) || app.moduleThickness == 'standard' || app.moduleThickness == 'reinforced' || app.moduleThickness == 'extra_reinforced')"),
+    'Missing strict enum validation and backward compatibility guard for moduleThickness'
+  );
+});
+
+test('Scan experience validator enforces strict bounds, mode enum, and backward compatibility', () => {
+  assert.match(rules, /function isValidScanExperience\(exp\)/);
+  assert.ok(rules.includes("(exp.mode == 'direct' || exp.mode == 'interstitial')"));
+  assert.ok(rules.includes("exp.autoRedirectSeconds is int && exp.autoRedirectSeconds >= 1 && exp.autoRedirectSeconds <= 15"));
+  assert.ok(rules.includes("(!('scanExperience' in data) || isValidScanExperience(data.scanExperience))"));
+  assert.ok(rules.includes("affectedKeys().hasOnly(['scanExperience', 'updatedAt'])"));
+});

@@ -1,0 +1,393 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Core Security Primitives ===
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 6 && slug.size() <= 32 && slug.matches('^[a-zA-Z0-9]+$');
+    }
+    function isSafeTargetUrl(url) {
+      return url is string && url.size() <= 2048 && (
+        url == '' ||
+        url.matches('^https?://[^\\s]+$')
+      );
+    }
+    function isSafeHttpUrl(url) {
+      return url is string && url.size() >= 10 && url.size() <= 2048 && url.matches('^https?://[^\\s]+$');
+    }
+    function isValidHexColor(hex) {
+      return hex is string && hex.size() == 7 && hex.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    // === Appearance Blueprint Validator ===
+    function isValidAppearance(app) {
+      return app is map
+        && app.keys().hasAll([
+          'model', 'fgColor', 'bgColor', 'transparentBg',
+          'errorCorrection', 'marginModules', 'logoId', 'logoUrl',
+          'logoSizeRatio', 'logoPaddingModules'
+        ])
+        && app.keys().hasOnly([
+          'model', 'fgColor', 'bgColor', 'transparentBg',
+          'errorCorrection', 'marginModules', 'logoId', 'logoUrl',
+          'logoSizeRatio', 'logoPaddingModules', 'moduleThickness'
+        ])
+        && (app.model == 'classic' || app.model == 'rounded_corners')
+        && (!('moduleThickness' in app) || app.moduleThickness == 'standard' || app.moduleThickness == 'reinforced' || app.moduleThickness == 'extra_reinforced')
+        && isValidHexColor(app.fgColor)
+        && isValidHexColor(app.bgColor)
+        && app.transparentBg is bool
+        && (app.errorCorrection == 'L' || app.errorCorrection == 'M' || app.errorCorrection == 'Q' || app.errorCorrection == 'H')
+        && app.marginModules is number && app.marginModules >= 4 && app.marginModules <= 12
+        && app.logoId is string && app.logoId.size() <= 128
+        && app.logoUrl is string && app.logoUrl.size() <= 2048 && (app.logoUrl == '' || app.logoUrl.matches('^https?://[^\\s]+$'))
+        && app.logoSizeRatio is number && app.logoSizeRatio >= 0.12 && app.logoSizeRatio <= 0.28
+        && app.logoPaddingModules is number && app.logoPaddingModules >= 0 && app.logoPaddingModules <= 4;
+    }
+
+    // === Scan Experience / Interstitial Page Blueprint Validator ===
+    function isValidScanExperience(exp) {
+      return exp is map
+        && exp.keys().hasAll(['mode', 'title', 'description', 'buttonText', 'autoRedirect', 'autoRedirectSeconds'])
+        && exp.keys().hasOnly(['mode', 'title', 'description', 'buttonText', 'autoRedirect', 'autoRedirectSeconds'])
+        && (exp.mode == 'direct' || exp.mode == 'interstitial')
+        && exp.title is string && exp.title.size() <= 120
+        && exp.description is string && exp.description.size() <= 280
+        && exp.buttonText is string && exp.buttonText.size() >= 1 && exp.buttonText.size() <= 40
+        && exp.autoRedirect is bool
+        && exp.autoRedirectSeconds is int && exp.autoRedirectSeconds >= 1 && exp.autoRedirectSeconds <= 15;
+    }
+
+    // === Entity Validation Blueprints ===
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'theme', 'customBaseUrl', 'defaultAppearance', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'theme', 'customBaseUrl', 'defaultAppearance', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && (data.theme == 'light' || data.theme == 'dark')
+        && data.customBaseUrl is string && data.customBaseUrl.size() <= 256 && (data.customBaseUrl == '' || data.customBaseUrl.matches('^https?://[^\\s]+$'))
+        && isValidAppearance(data.defaultAppearance)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQrCode(data, qrId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'internalCode', 'category', 'description', 'slug', 'targetUrl', 'status', 'appearance', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'internalCode', 'category', 'description', 'slug', 'targetUrl', 'status', 'appearance', 'scanExperience', 'createdAt', 'updatedAt'])
+        && data.id == qrId
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.internalCode is string && data.internalCode.size() <= 64
+        && data.category is string && data.category.size() <= 80
+        && data.description is string && data.description.size() <= 500
+        && isValidSlug(data.slug)
+        && isSafeTargetUrl(data.targetUrl)
+        && (data.status == 'active' || data.status == 'disabled' || data.status == 'archived')
+        && isValidAppearance(data.appearance)
+        && (!('scanExperience' in data) || isValidScanExperience(data.scanExperience))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicRedirect(data, slug) {
+      return data.keys().hasAll(['slug', 'qrId', 'ownerId', 'productName', 'targetUrl', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['slug', 'qrId', 'ownerId', 'productName', 'targetUrl', 'status', 'scanExperience', 'updatedAt'])
+        && data.slug == slug
+        && isValidSlug(data.slug)
+        && isValidId(data.qrId)
+        && isValidId(data.ownerId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && isSafeTargetUrl(data.targetUrl)
+        && (data.status == 'active' || data.status == 'disabled' || data.status == 'archived')
+        && (!('scanExperience' in data) || isValidScanExperience(data.scanExperience))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsedSlug(data, slug) {
+      return data.keys().hasAll(['slug', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['slug', 'ownerId', 'createdAt'])
+        && data.slug == slug
+        && isValidSlug(data.slug)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidScanCounter(data, slug) {
+      return data.keys().hasAll(['slug', 'qrId', 'ownerId', 'totalScans', 'lastScannedAt'])
+        && data.keys().hasOnly(['slug', 'qrId', 'ownerId', 'totalScans', 'lastScannedAt'])
+        && data.slug == slug
+        && isValidSlug(data.slug)
+        && isValidId(data.qrId)
+        && isValidId(data.ownerId)
+        && data.totalScans is int && data.totalScans >= 0
+        && data.lastScannedAt is timestamp;
+    }
+
+    function isValidLogo(data, logoId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'secureUrl', 'publicId', 'format', 'width', 'height', 'bytes', 'hasAlpha', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'secureUrl', 'publicId', 'format', 'width', 'height', 'bytes', 'hasAlpha', 'createdAt', 'updatedAt'])
+        && data.id == logoId
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isSafeHttpUrl(data.secureUrl)
+        && data.publicId is string && data.publicId.size() >= 1 && data.publicId.size() <= 256
+        && (data.format == 'png' || data.format == 'svg' || data.format == 'jpg' || data.format == 'jpeg')
+        && data.width is int && data.width >= 1 && data.width <= 16384
+        && data.height is int && data.height >= 1 && data.height <= 16384
+        && data.bytes is int && data.bytes >= 1 && data.bytes <= 10485760
+        && data.hasAlpha is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRedirectHistory(data, historyId) {
+      return data.keys().hasAll(['id', 'ownerId', 'qrId', 'slug', 'qrName', 'previousUrl', 'newUrl', 'changedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'qrId', 'slug', 'qrName', 'previousUrl', 'newUrl', 'changedAt'])
+        && data.id == historyId
+        && isValidId(data.ownerId)
+        && isValidId(data.qrId)
+        && isValidSlug(data.slug)
+        && data.qrName is string && data.qrName.size() >= 1 && data.qrName.size() <= 140
+        && isSafeTargetUrl(data.previousUrl)
+        && isSafeTargetUrl(data.newUrl)
+        && data.changedAt is timestamp;
+    }
+
+    function isValidScanEvent(data, eventId) {
+      return data.keys().hasAll(['id', 'ownerId', 'qrId', 'slug', 'deviceCategory', 'country', 'region', 'dayKey', 'scannedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'qrId', 'slug', 'deviceCategory', 'country', 'region', 'dayKey', 'scannedAt'])
+        && data.id == eventId
+        && isValidId(data.ownerId)
+        && isValidId(data.qrId)
+        && isValidSlug(data.slug)
+        && (data.deviceCategory == 'mobile' || data.deviceCategory == 'tablet' || data.deviceCategory == 'desktop' || data.deviceCategory == 'unknown')
+        && data.country is string && data.country.size() <= 64
+        && data.region is string && data.region.size() <= 80
+        && data.dayKey is string && data.dayKey.size() == 10 && data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.scannedAt is timestamp;
+    }
+
+    function isValidActivityLog(data, logId) {
+      return data.keys().hasAll(['id', 'ownerId', 'action', 'entityType', 'entityName', 'details', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'action', 'entityType', 'entityName', 'details', 'createdAt'])
+        && data.id == logId
+        && isValidId(data.ownerId)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && (data.entityType == 'qrCode' || data.entityType == 'logo' || data.entityType == 'settings' || data.entityType == 'backup')
+        && data.entityName is string && data.entityName.size() <= 160
+        && data.details is string && data.details.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    // === 1. Users (PII isolated strictly to owner) ===
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['defaultAppearance', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['customBaseUrl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'theme', 'customBaseUrl', 'defaultAppearance', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // === 2. Dynamic QR Codes ===
+    match /qrCodes/{qrId} {
+      allow get: if isValidId(qrId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(qrId)
+        && isValidQrCode(incoming(), qrId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/publicRedirects/$(incoming().slug))
+        && existsAfter(/databases/$(database)/documents/usedSlugs/$(incoming().slug))
+        && existsAfter(/databases/$(database)/documents/qrScanCounters/$(incoming().slug));
+      allow update: if isVerifiedUser()
+        && isValidId(qrId)
+        && isValidQrCode(incoming(), qrId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit destination URL
+          incoming().diff(existing()).affectedKeys().hasOnly(['targetUrl', 'updatedAt']) ||
+          // Action: Edit visual appearance
+          incoming().diff(existing()).affectedKeys().hasOnly(['appearance', 'updatedAt']) ||
+          // Action: Edit scan experience / interstitial page
+          incoming().diff(existing()).affectedKeys().hasOnly(['scanExperience', 'updatedAt']) ||
+          // Action: Change status (active / disabled / archived)
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          // Action: Edit product identification metadata
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'internalCode', 'category', 'description', 'updatedAt']) ||
+          // Action: Combined product & destination update
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'internalCode', 'category', 'description', 'targetUrl', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // === 3. Public Redirect Lookup (Exact slug get only; zero list enumeration) ===
+    match /publicRedirects/{slug} {
+      allow get: if isValidSlug(slug);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidPublicRedirect(incoming(), slug)
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidPublicRedirect(incoming(), slug)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().qrId == existing().qrId
+        && incoming().slug == existing().slug
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['targetUrl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'targetUrl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['productName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['productName', 'targetUrl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['productName', 'targetUrl', 'status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['scanExperience', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    // === 4. Used Slugs Registry (Immutable, never reused) ===
+    match /usedSlugs/{slug} {
+      allow get: if isValidSlug(slug) && isSignedIn();
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidUsedSlug(incoming(), slug)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // === 5. Efficient Per-QR Scan Counters ===
+    match /qrScanCounters/{slug} {
+      allow get: if isValidSlug(slug) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidScanCounter(incoming(), slug)
+        && incoming().ownerId == request.auth.uid
+        && incoming().totalScans == 0
+        && incoming().lastScannedAt == request.time;
+      allow update: if isValidSlug(slug)
+        && isValidScanCounter(incoming(), slug)
+        && incoming().ownerId == existing().ownerId
+        && incoming().qrId == existing().qrId
+        && incoming().slug == existing().slug
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalScans', 'lastScannedAt'])
+        && incoming().totalScans == existing().totalScans + 1
+        && incoming().lastScannedAt == request.time;
+      allow delete: if false;
+    }
+
+    // === 6. Logo Library ===
+    match /logos/{logoId} {
+      allow get: if isValidId(logoId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logoId)
+        && isValidLogo(incoming(), logoId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(logoId)
+        && isValidLogo(incoming(), logoId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().publicId == existing().publicId
+        && incoming().secureUrl == existing().secureUrl
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(logoId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // === 7. Redirect History (Immutable audit trail) ===
+    match /redirectHistory/{historyId} {
+      allow get: if isValidId(historyId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(historyId)
+        && isValidRedirectHistory(incoming(), historyId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().changedAt == request.time
+        && exists(/databases/$(database)/documents/qrCodes/$(incoming().qrId))
+        && get(/databases/$(database)/documents/qrCodes/$(incoming().qrId)).data.ownerId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // === 8. Scan Events (Non-PII analytics; public create validated against publicRedirects) ===
+    match /scanEvents/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(eventId)
+        && isValidScanEvent(incoming(), eventId)
+        && incoming().scannedAt == request.time
+        && exists(/databases/$(database)/documents/publicRedirects/$(incoming().slug))
+        && get(/databases/$(database)/documents/publicRedirects/$(incoming().slug)).data.ownerId == incoming().ownerId
+        && get(/databases/$(database)/documents/publicRedirects/$(incoming().slug)).data.qrId == incoming().qrId;
+      allow update, delete: if false;
+    }
+
+    // === 9. Activity Logs (Immutable admin trail) ===
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidActivityLog(incoming(), logId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
