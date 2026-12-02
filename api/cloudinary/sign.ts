@@ -14,7 +14,11 @@ interface VercelResponse {
 async function verifyToken(authHeader: string | undefined): Promise<{ uid: string } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
-  const apiKey = process.env.VITE_FIREBASE_API_KEY || appletConfig.apiKey;
+  const envApiKey = String(process.env.VITE_FIREBASE_API_KEY || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+  const apiKey = envApiKey || appletConfig.apiKey;
   if (!idToken || !apiKey) return null;
   try {
     const r = await fetch(

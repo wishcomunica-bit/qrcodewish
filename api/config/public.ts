@@ -17,6 +17,18 @@ function normalizeOrigin(raw: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
+function stripEnv(raw: string | undefined): string {
+  const trimmed = String(raw || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export default function handler(req: VercelRequest, res: VercelResponse) {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
@@ -45,7 +57,8 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
     publicQrBaseUrl,
     cloudinaryConfigured,
     cloudinaryCloudName: cloudinaryConfigured ? cloudName : '',
-    firebaseProjectId: process.env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '',
-    firestoreDatabaseId: process.env.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || '(default)',
+    firebaseProjectId: stripEnv(process.env.VITE_FIREBASE_PROJECT_ID) || appletConfig.projectId || '',
+    firestoreDatabaseId:
+      stripEnv(process.env.VITE_FIREBASE_DATABASE_ID) || appletConfig.firestoreDatabaseId || '(default)',
   });
 }

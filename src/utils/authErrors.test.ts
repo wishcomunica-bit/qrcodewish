@@ -30,9 +30,9 @@ function createMemoryStorage(): StorageLike {
 
 test('cleanEnvValue and cleanAuthDomain sanitize quotes, spaces, protocols, and paths', () => {
   assert.equal(cleanEnvValue('  "AIzaSyTestKey"  '), 'AIzaSyTestKey');
-  assert.equal(cleanEnvValue("'serene-ring.firebaseapp.com'"), 'serene-ring.firebaseapp.com');
-  assert.equal(cleanAuthDomain(' https://qrcodewish.firebaseapp.com/ '), 'qrcodewish.firebaseapp.com');
-  assert.equal(cleanAuthDomain('"http://meu-app.firebaseapp.com/__/auth/handler"'), 'meu-app.firebaseapp.com');
+  assert.equal(cleanEnvValue("'qrcode-15add.firebaseapp.com'"), 'qrcode-15add.firebaseapp.com');
+  assert.equal(cleanAuthDomain(' https://qrcode-15add.firebaseapp.com/ '), 'qrcode-15add.firebaseapp.com');
+  assert.equal(cleanAuthDomain('"http://qrcode-15add.firebaseapp.com/__/auth/handler"'), 'qrcode-15add.firebaseapp.com');
   assert.equal(cleanAuthDomain(''), '');
 });
 
@@ -69,14 +69,14 @@ test('resolveFirebaseAuthError reports exact cause, projectId, and hostname with
     {
       hostname: 'qrcodewish.vercel.app',
       inIframe: false,
-      projectId: 'meu-projeto',
-      authDomain: 'meu-projeto.firebaseapp.com',
+      projectId: 'qrcode-15add',
+      authDomain: 'qrcode-15add.firebaseapp.com',
       method: 'redirect',
     }
   );
   assert.equal(unauth.code, 'auth/unauthorized-domain');
   assert.match(unauth.message, /qrcodewish\.vercel\.app/);
-  assert.match(unauth.message, /meu-projeto/);
+  assert.match(unauth.message, /qrcode-15add/);
   assert.match(unauth.message, /Authorized domains/);
   assert.equal(unauth.canTryPopupFallback, false);
 
@@ -104,7 +104,7 @@ test('resolveFirebaseAuthError reports exact cause, projectId, and hostname with
 test('buildEmptyRedirectReturnMessage and resolveProfileLoadError return clear actionable messages', () => {
   const emptyRedirectMsg = buildEmptyRedirectReturnMessage(
     'qrcodewish.vercel.app',
-    'serene-ring-xf900.firebaseapp.com'
+    'qrcode-15add.firebaseapp.com'
   );
   assert.match(emptyRedirectMsg, /qrcodewish\.vercel\.app/);
   assert.match(emptyRedirectMsg, /janela popup/i);
@@ -113,4 +113,17 @@ test('buildEmptyRedirectReturnMessage and resolveProfileLoadError return clear a
     new Error(JSON.stringify({ error: 'FirebaseError: Missing or insufficient permissions.' }))
   );
   assert.match(permErr, /permission-denied/);
+});
+
+test('firebase-applet-config.json is bound exclusively to qrcode-15add and (default)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+  assert.equal(raw.includes('serene-ring-xf900'), false);
+  const cfg = JSON.parse(raw) as Record<string, string>;
+  assert.equal(cfg.projectId, 'qrcode-15add');
+  assert.equal(cfg.authDomain, 'qrcode-15add.firebaseapp.com');
+  assert.equal(cfg.storageBucket, 'qrcode-15add.firebasestorage.app');
+  assert.equal(cfg.messagingSenderId, '343213217991');
+  assert.equal(cfg.firestoreDatabaseId, '(default)');
 });
