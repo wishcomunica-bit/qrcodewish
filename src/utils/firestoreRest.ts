@@ -19,19 +19,30 @@ export interface ScanAnalyticsPayload {
 
 const FIRESTORE_REST_ORIGIN = 'https://firestore.googleapis.com/v1';
 
+function stripQuotes(raw: string | undefined): string {
+  const trimmed = String(raw || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 /**
  * Resolves Firestore project/database config once at module load time (reused across warm invocations).
  */
 export function resolveFirestoreRestConfig(
   fallback: Partial<{ projectId: string; firestoreDatabaseId: string; apiKey: string }> = {}
 ): FirestoreRestConfig {
-  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || fallback.projectId || '').trim();
-  const databaseId = (
-    process.env.VITE_FIREBASE_DATABASE_ID ||
-    fallback.firestoreDatabaseId ||
-    '(default)'
-  ).trim();
-  const apiKey = (process.env.VITE_FIREBASE_API_KEY || fallback.apiKey || '').trim();
+  const projectId = stripQuotes(process.env.VITE_FIREBASE_PROJECT_ID) || stripQuotes(fallback.projectId);
+  const databaseId =
+    stripQuotes(process.env.VITE_FIREBASE_DATABASE_ID) ||
+    stripQuotes(fallback.firestoreDatabaseId) ||
+    '(default)';
+  const apiKey = stripQuotes(process.env.VITE_FIREBASE_API_KEY) || stripQuotes(fallback.apiKey);
 
   return {
     projectId,

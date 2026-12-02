@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { Menu } from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase';
+import { isEmbeddedInIframe, resolveFirebaseAuthError } from './utils/authErrors';
 import {
   DEFAULT_QR_APPEARANCE,
   OFFICIAL_LOGO_URL,
@@ -100,6 +108,16 @@ function MainApp() {
       .catch(() => {});
   }, []);
 
+  // Complete pending redirect sign-in (top-level browsers outside iframe) and surface any redirect error
+  useEffect(() => {
+    if (isEmbeddedInIframe()) return;
+    getRedirectResult(auth).catch((err) => {
+      const resolved = resolveFirebaseAuthError(err);
+      console.error('Firebase Auth redirect error:', resolved.code, err);
+      setAuthError(resolved.message);
+    });
+  }, []);
+
   // Firebase Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -175,12 +193,37 @@ function MainApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message.includes('popup-closed-by-user')
-          ? 'Login cancelado antes da conclusão.'
-          : 'Não foi possível concluir o login com Google. Verifique se popups estão permitidos.';
-      setAuthError(msg);
+      const resolved = resolveFirebaseAuthError(err);
+      console.error('Firebase Auth signInWithPopup error:', resolved.code, err);
+
+      if (resolved.shouldFallbackToRedirect && !isEmbeddedInIframe()) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          const redirectResolved = resolveFirebaseAuthError(redirectErr);
+          console.error('Firebase Auth signInWithRedirect fallback error:', redirectResolved.code, redirectErr);
+          setAuthError(redirectResolved.message);
+          return;
+        }
+      }
+
+      setAuthError(resolved.message);
     } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignInRedirect = async () => {
+    if (isEmbeddedInIframe()) return;
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      const resolved = resolveFirebaseAuthError(err);
+      console.error('Firebase Auth signInWithRedirect error:', resolved.code, err);
+      setAuthError(resolved.message);
       setSigningIn(false);
     }
   };
@@ -229,6 +272,7 @@ function MainApp() {
     return (
       <LoginView
         onSignIn={handleSignIn}
+        onSignInRedirect={!isEmbeddedInIframe() ? handleSignInRedirect : undefined}
         signingIn={signingIn}
         error={authError}
         theme={theme}

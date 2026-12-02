@@ -37,6 +37,15 @@
           "value": "0"
         }
       ]
+    },
+    {
+      "source": "/((?!api/|q/).*)",
+      "headers": [
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin-allow-popups"
+        }
+      ]
     }
   ]
 }

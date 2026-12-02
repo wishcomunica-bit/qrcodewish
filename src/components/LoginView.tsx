@@ -3,6 +3,7 @@ import { OFFICIAL_LOGO_URL, type ThemeMode } from '../types';
 
 interface LoginViewProps {
   onSignIn: () => void;
+  onSignInRedirect?: () => void;
   signingIn: boolean;
   error: string | null;
   theme: ThemeMode;
@@ -11,6 +12,7 @@ interface LoginViewProps {
 
 export function LoginView({
   onSignIn,
+  onSignInRedirect,
   signingIn,
   error,
   theme,
@@ -129,6 +131,17 @@ export function LoginView({
                   </svg>
                   <span>{signingIn ? 'Autenticando...' : 'Entrar com Google'}</span>
                 </button>
+
+                {onSignInRedirect && error && (
+                  <button
+                    type="button"
+                    onClick={onSignInRedirect}
+                    disabled={signingIn}
+                    className="w-full px-4 py-2.5 rounded-lg text-xs font-medium text-[#1060F0] dark:text-[#60A5FA] border border-[#1060F0]/30 hover:bg-[#1060F0]/5 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    Problemas com popup? Entrar por redirecionamento
+                  </button>
+                )}
 
                 <p className="text-xs text-[#667085] dark:text-[#8E95A5] leading-relaxed">
                   Seus dados, preferências visuais, histórico de redirecionamentos e estatísticas são isolados por conta no Firebase Firestore.
