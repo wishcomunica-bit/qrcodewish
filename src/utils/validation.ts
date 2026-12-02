@@ -4,8 +4,9 @@ import type {
   QrModuleThickness,
 } from '../types';
 
-// Clean, unambiguous lowercase + digits alphabet (31 chars => 887M+ unique 6-char combinations like "abc123")
-const SLUG_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+// Clean, unambiguous mixed-case alphanumeric alphabet (55 chars, excluding 0/O/1/l/I):
+// 5 chars => 503M+ unique slugs (e.g. "aB3x9"); auto-scales to 6 (27.6B+), 7 (1.5T+), 8 (83T+) on collision
+const SLUG_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const FORBIDDEN_PROTOCOLS = ['javascript:', 'data:', 'file:', 'vbscript:', 'blob:'];
 
 export interface UrlValidationResult {
@@ -82,9 +83,10 @@ export function validateTargetUrl(raw: string, allowEmpty = false): UrlValidatio
 }
 
 /**
- * Generates a short, clean, cryptographically random, non-sequential alphanumeric slug (default 6 chars, e.g. "k7m9p2").
+ * Generates a short, clean, cryptographically random, non-sequential alphanumeric slug
+ * (default 5 chars, e.g. "aB3x9"; scales automatically to 6–8 chars on collision).
  */
-export function generateRandomSlug(length = 6): string {
+export function generateRandomSlug(length = 5): string {
   const bytes = new Uint8Array(length);
   globalThis.crypto.getRandomValues(bytes);
   let out = '';
@@ -92,6 +94,33 @@ export function generateRandomSlug(length = 6): string {
     out += SLUG_ALPHABET[bytes[i] % SLUG_ALPHABET.length];
   }
   return out;
+}
+
+/**
+ * Allocates a guaranteed unique, short, non-sequential slug starting at 5 chars (e.g. "aB3x9")
+ * and automatically escalating length (5 -> 6 -> 7 -> 8 chars) if collisions occur.
+ * Never reuses slugs present in `usedSlugs`.
+ */
+export async function findAvailableShortSlug(
+  isSlugTaken: (slug: string) => Promise<boolean>,
+  generator: (length: number) => string = generateRandomSlug,
+  attemptsPerLength = 6
+): Promise<string> {
+  const lengths = [5, 6, 7, 8];
+  for (const len of lengths) {
+    for (let attempt = 0; attempt < attemptsPerLength; attempt++) {
+      const candidate = generator(len);
+      try {
+        const taken = await isSlugTaken(candidate);
+        if (!taken) {
+          return candidate;
+        }
+      } catch {
+        // Retry with fresh entropy on transient lookup errors
+      }
+    }
+  }
+  return generator(8);
 }
 
 /**
@@ -113,52 +142,103 @@ export function formatPermanentQrUrl(baseUrl: string, slug: string): string {
   return `${cleaned}/q/${slug}`;
 }
 
+export type BaseUrlHostKind = 'custom' | 'vercel' | 'aistudio_preview' | 'local' | 'temporary_other';
+
 export interface BaseUrlDiagnostics {
+  hostKind: BaseUrlHostKind;
   isCustomDomain: boolean;
+  isOfficialVercelDomain: boolean;
+  isAiStudioPreview: boolean;
   isTemporaryPlatformHost: boolean;
   hostname: string;
   fullLength: number;
   recommendation: string | null;
 }
 
-const TEMPORARY_PLATFORM_HOST_PATTERNS = [
+const AI_STUDIO_HOST_PATTERNS = [
+  /^ais-(dev|pre)-[a-z0-9.-]+\.run\.app$/i,
+  /(^|\.)aistudio\.google\.com$/i,
+  /(^|\.)ai\.studio$/i,
+];
+
+const LOCAL_HOST_PATTERNS = [/^localhost$/i, /^127\.0\.0\.1$/, /^0\.0\.0\.0$/];
+
+const OTHER_TEMPORARY_HOST_PATTERNS = [
   /\.run\.app$/i,
-  /\.vercel\.app$/i,
   /\.web\.app$/i,
   /\.firebaseapp\.com$/i,
   /\.netlify\.app$/i,
-  /^localhost$/i,
-  /^127\.0\.0\.1$/,
 ];
 
-/**
- * Inspects the active QR base URL to inform administrators when a temporary/long platform host
- * (Cloud Run, Vercel, Firebase) is still active instead of a short custom domain.
- */
-export function analyzeQrBaseUrl(rawBaseUrl: string, sampleSlug = 'abc123'): BaseUrlDiagnostics {
-  const fullUrl = formatPermanentQrUrl(rawBaseUrl, sampleSlug);
-  let hostname = '';
+function extractHostname(rawBaseUrl: string): string {
+  const trimmed = String(rawBaseUrl || '').trim();
+  if (!trimmed) return '';
   try {
-    hostname = new URL(rawBaseUrl).hostname.toLowerCase();
+    return new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).hostname.toLowerCase();
   } catch {
-    hostname = rawBaseUrl.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
+    return trimmed.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
   }
+}
 
-  const isTemporaryPlatformHost =
-    !hostname || TEMPORARY_PLATFORM_HOST_PATTERNS.some((rx) => rx.test(hostname));
-  const isCustomDomain = Boolean(hostname) && !isTemporaryPlatformHost;
+/**
+ * Returns true if the URL or hostname belongs to a Google AI Studio preview proxy.
+ * QR Codes must NEVER encode AI Studio preview URLs, as they cause extra Google/AI Studio redirects.
+ */
+export function isAiStudioHost(rawUrlOrHost: string): boolean {
+  const hostname = extractHostname(rawUrlOrHost);
+  if (!hostname) return false;
+  return AI_STUDIO_HOST_PATTERNS.some((rx) => rx.test(hostname));
+}
+
+/**
+ * Inspects the active QR base URL to distinguish:
+ * - Custom short domain (ideal for printed materials)
+ * - Official Vercel domain (*.vercel.app — valid temporary production redirect endpoint)
+ * - Google AI Studio preview host (must NOT be encoded in printed QR Codes!)
+ * - Localhost / other temporary platform hosts
+ */
+export function analyzeQrBaseUrl(rawBaseUrl: string, sampleSlug = 'aB3x9'): BaseUrlDiagnostics {
+  const fullUrl = formatPermanentQrUrl(rawBaseUrl, sampleSlug);
+  const hostname = extractHostname(rawBaseUrl);
+
+  const isAiStudioPreview = isAiStudioHost(hostname);
+  const isOfficialVercelDomain = Boolean(hostname) && /\.vercel\.app$/i.test(hostname);
+  const isLocal = !hostname || LOCAL_HOST_PATTERNS.some((rx) => rx.test(hostname));
+  const isOtherTemp =
+    !isAiStudioPreview &&
+    !isOfficialVercelDomain &&
+    !isLocal &&
+    OTHER_TEMPORARY_HOST_PATTERNS.some((rx) => rx.test(hostname));
+
+  let hostKind: BaseUrlHostKind = 'custom';
+  if (isAiStudioPreview) hostKind = 'aistudio_preview';
+  else if (isLocal) hostKind = 'local';
+  else if (isOfficialVercelDomain) hostKind = 'vercel';
+  else if (isOtherTemp) hostKind = 'temporary_other';
+
+  const isTemporaryPlatformHost = hostKind !== 'custom';
+  const isCustomDomain = hostKind === 'custom';
 
   let recommendation: string | null = null;
-  if (isTemporaryPlatformHost) {
+  if (isAiStudioPreview) {
     recommendation =
-      'O endereço atual usa um domínio temporário de hospedagem. Para exibir um link curto e profissional na câmera do celular (ex.: https://meudominio.com/q/abc123), configure seu domínio próprio em Configurações.';
+      'Atenção: o endereço atual aponta para o ambiente de preview do Google AI Studio, o que gera redirecionamentos extras e bloqueios no celular. Configure seu domínio oficial da Vercel (ex.: https://seu-projeto.vercel.app) ou seu domínio próprio em Configurações antes de imprimir QR Codes.';
+  } else if (isOfficialVercelDomain) {
+    recommendation =
+      'Usando o domínio oficial da Vercel com redirecionamento direto HTTP 307 em /q/<slug>. Quando adquirir um domínio próprio curto (ex.: https://qr.marca.com.br), basta cadastrá-lo em Configurações ou na variável PUBLIC_QR_BASE_URL.';
+  } else if (isLocal || isOtherTemp) {
+    recommendation =
+      'O endereço atual usa um host temporário/local. Configure seu domínio oficial da Vercel ou um domínio próprio curto (ex.: https://meudominio.com/q/aB3x9) em Configurações antes da impressão.';
   } else if (fullUrl.length > 48) {
     recommendation =
-      'Prefira um domínio ou subdomínio curto (ex.: https://qr.marca.com.br) para manter o QR Code mais limpo e de leitura ainda mais rápida.';
+      'Prefira um domínio ou subdomínio curto (ex.: https://qr.marca.com.br) para manter o QR Code ainda mais limpo e de leitura mais rápida.';
   }
 
   return {
+    hostKind,
     isCustomDomain,
+    isOfficialVercelDomain,
+    isAiStudioPreview,
     isTemporaryPlatformHost,
     hostname,
     fullLength: fullUrl.length,

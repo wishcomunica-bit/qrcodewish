@@ -94,8 +94,8 @@ export function CreateQrWizardPage({
     }
   }, [initialAppearanceOverride, onClearAppearanceOverride]);
 
-  const previewUrl = formatPermanentQrUrl(baseUrl, createdQr?.slug || 'k7m9p2');
-  const domainDiag = analyzeQrBaseUrl(baseUrl, 'k7m9p2');
+  const previewUrl = formatPermanentQrUrl(baseUrl, createdQr?.slug || 'aB3x9');
+  const domainDiag = analyzeQrBaseUrl(baseUrl, 'aB3x9');
 
   const validateStep1 = (): boolean => {
     if (!name.trim()) {
@@ -407,19 +407,35 @@ export function CreateQrWizardPage({
 
               <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111216] border border-[#E4E7EC] dark:border-[#23252E]">
                 <code className="text-xs font-mono font-semibold text-[#1060F0] break-all">
-                  {formatPermanentQrUrl(baseUrl, 'k7m9p2')}
+                  {formatPermanentQrUrl(baseUrl, 'aB3x9')}
                 </code>
               </div>
 
               <p className="text-xs text-[#667085] dark:text-[#8E95A5] leading-relaxed">
-                QR Code ativo: redirecionamento HTTP 307 direto em um único salto (sem página
-                intermediária, sem JavaScript e sem cache). QR Code desativado ou sem destino:
-                resposta HTTP 404 Not Found sem redirecionamento e sem expor URLs anteriores.
+                QR Code ativo: redirecionamento HTTP 307 direto em um único salto no servidor (sem
+                página intermediária, sem JavaScript e sem cache). QR Code desativado ou sem
+                destino: resposta HTTP 404 Not Found sem redirecionamento e sem expor URLs anteriores.
               </p>
 
               {domainDiag.recommendation && (
-                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div
+                  className={`flex items-start gap-2.5 p-3 rounded-lg border text-xs ${
+                    domainDiag.isAiStudioPreview
+                      ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800/60 text-red-900 dark:text-red-200'
+                      : domainDiag.isOfficialVercelDomain
+                        ? 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/60 text-blue-900 dark:text-blue-200'
+                        : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      domainDiag.isAiStudioPreview
+                        ? 'text-red-600 dark:text-red-400'
+                        : domainDiag.isOfficialVercelDomain
+                          ? 'text-[#1060F0] dark:text-[#60A5FA]'
+                          : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  />
                   <div className="space-y-2">
                     <p className="leading-relaxed">{domainDiag.recommendation}</p>
                     {onNavigateToSettings && (
@@ -428,7 +444,9 @@ export function CreateQrWizardPage({
                         onClick={onNavigateToSettings}
                         className="inline-flex items-center gap-1.5 font-semibold text-[#1060F0] dark:text-[#60A5FA] hover:underline cursor-pointer"
                       >
-                        Configurar domínio próprio
+                        {domainDiag.isAiStudioPreview
+                          ? 'Definir domínio da Vercel ou domínio próprio'
+                          : 'Configurar domínio próprio'}
                       </button>
                     )}
                   </div>

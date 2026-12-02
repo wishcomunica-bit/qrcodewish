@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import {
   analyzeQrBaseUrl,
+  findAvailableShortSlug,
+  isAiStudioHost,
   validateTargetUrl,
   generateRandomSlug,
   calculatePrintPixels,
@@ -59,18 +61,27 @@ test('Print DPI pixel calculation matches physical specification (5x5 cm @ 300 D
   assert.equal(res1200.widthPx, 2362);
 });
 
-test('Random slug generator produces short, clean, non-sequential 6-char slugs by default and supports legacy length 8', () => {
+test('Random slug generator produces short 5-char mixed-case slugs by default and auto-scales 5->6->7->8 on collision', async () => {
   const slugs = new Set<string>();
   for (let i = 0; i < 60; i++) {
     const s = generateRandomSlug();
-    assert.match(s, /^[a-z0-9]{6}$/);
-    assert.ok(!/[0o1li]/.test(s), 'Slug alphabet must avoid visually ambiguous chars');
+    assert.match(s, /^[a-zA-Z0-9]{5}$/);
+    assert.ok(!/[0oO1lI]/.test(s), 'Slug alphabet must avoid visually ambiguous chars');
     slugs.add(s);
   }
   assert.equal(slugs.size, 60);
 
-  const legacy8 = generateRandomSlug(8);
-  assert.match(legacy8, /^[a-z0-9]{8}$/);
+  // Supports legacy 6-char and 8-char lengths
+  assert.match(generateRandomSlug(6), /^[a-zA-Z0-9]{6}$/);
+  assert.match(generateRandomSlug(8), /^[a-zA-Z0-9]{8}$/);
+
+  // Collision escalation: when all 5-char and 6-char candidates are taken, auto-scales to 7 chars
+  const escalated = await findAvailableShortSlug(
+    async (candidate) => candidate.length < 7,
+    generateRandomSlug,
+    3
+  );
+  assert.equal(escalated.length, 7);
 });
 
 test('Permanent URL formatter produces clean short URLs without duplicate slashes or extra params', () => {
@@ -311,22 +322,36 @@ test('Filename sanitization and device category classification', () => {
   assert.equal(parseDeviceCategory('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)'), 'desktop');
 });
 
-test('Base URL analyzer recognizes short custom domains and flags temporary platform hosts', () => {
-  const custom = analyzeQrBaseUrl('https://meudominio.com', 'abc123');
+test('Base URL analyzer distinguishes custom domains, official Vercel domains, and Google AI Studio previews', () => {
+  const custom = analyzeQrBaseUrl('https://meudominio.com', 'aB3x9');
+  assert.equal(custom.hostKind, 'custom');
   assert.equal(custom.isCustomDomain, true);
+  assert.equal(custom.isAiStudioPreview, false);
+  assert.equal(custom.isOfficialVercelDomain, false);
   assert.equal(custom.isTemporaryPlatformHost, false);
   assert.equal(custom.recommendation, null);
 
-  for (const tempUrl of [
-    'https://ais-dev-abc123.us-west2.run.app',
-    'https://meu-projeto-123.vercel.app',
-    'https://meu-projeto.web.app',
-    'https://meu-projeto.firebaseapp.com',
-    'http://localhost:3000',
+  const vercel = analyzeQrBaseUrl('https://qr-dinamico.vercel.app', 'aB3x9');
+  assert.equal(vercel.hostKind, 'vercel');
+  assert.equal(vercel.isOfficialVercelDomain, true);
+  assert.equal(vercel.isAiStudioPreview, false);
+  assert.equal(vercel.isCustomDomain, false);
+  assert.ok(vercel.recommendation && vercel.recommendation.includes('domínio oficial da Vercel'));
+
+  for (const aisUrl of [
+    'https://ais-dev-3wwcphvkjzptk66thcnbag-871360319385.us-east1.run.app',
+    'https://ais-pre-3wwcphvkjzptk66thcnbag-871360319385.us-east1.run.app',
+    'https://aistudio.google.com/apps',
   ]) {
-    const diag = analyzeQrBaseUrl(tempUrl, 'abc123');
-    assert.equal(diag.isTemporaryPlatformHost, true, `Expected temporary host flag for ${tempUrl}`);
+    assert.equal(isAiStudioHost(aisUrl), true, `Expected AI Studio host detected: ${aisUrl}`);
+    const diag = analyzeQrBaseUrl(aisUrl, 'aB3x9');
+    assert.equal(diag.hostKind, 'aistudio_preview');
+    assert.equal(diag.isAiStudioPreview, true);
     assert.equal(diag.isCustomDomain, false);
-    assert.ok(diag.recommendation && diag.recommendation.includes('domínio próprio'));
+    assert.ok(diag.recommendation && diag.recommendation.includes('Google AI Studio'));
   }
+
+  const local = analyzeQrBaseUrl('http://localhost:3000', 'aB3x9');
+  assert.equal(local.hostKind, 'local');
+  assert.equal(local.isTemporaryPlatformHost, true);
 });

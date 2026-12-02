@@ -68,31 +68,37 @@ Para garantir que os QR Codes impressos permaneçam válidos por anos, utilize u
 
 ---
 
-## 6. Arquitetura do Redirecionamento Permanente (`/q/:slug`)
+## 6. Arquitetura de Alta Performance do Redirecionamento (`/q/:slug`)
 
-- O arquivo `vercel.json` encaminha internamente (rewrite sem segundo salto HTTP) qualquer requisição `/q/:slug` diretamente para a função serverless independente `api/q/[slug].ts`.
-- A rota consulta o status e o destino atualizados diretamente no Firestore (no servidor, sem cache do cliente) e responde com **um único redirecionamento HTTP 307 Temporary Redirect** contendo exclusivamente `Location: <URL final>` e `Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate`.
-- Não há página intermediária, tela de carregamento, confirmação ou redirecionamento por JavaScript.
-- Quando um QR Code é **desativado**, **arquivado**, **inexistente** ou está **sem destino válido**, o endpoint retorna **HTTP 404 Not Found** sem cabeçalho `Location` e sem expor URLs anteriores.
+- **Roteamento sem salto extra**: o `vercel.json` encaminha internamente (`rewrite`) `/q/:slug` para a função serverless Node.js `api/q/[slug].ts`, na região `gru1` (São Paulo). *(Se o seu banco Firestore estiver na América do Norte, ex.: `us-east1`, altere `"regions": ["gru1"]` para `["iad1"]` no `vercel.json` para manter função e banco na mesma região.)*
+- **Leitura direta de baixíssima latência**: `api/q/[slug].ts` **não** carrega o SDK pesado do Firebase; executa **uma única consulta REST direta por ID do documento** (`publicRedirects/{slug}` com máscara de campos), respeitando integralmente `firestore.rules`.
+- **Analytics 100% assíncrono (não bloqueante)**: o servidor envia o **HTTP 307 Temporary Redirect** com `Location: <URL final>` e `Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate` imediatamente, e só então agenda o registro de analytics em segundo plano via `waitUntil` da Vercel.
+- **Zero páginas intermediárias e zero AI Studio**: o endpoint nunca carrega o app React, nunca passa pelo Google AI Studio e prioriza `PUBLIC_QR_BASE_URL` ou o domínio oficial da Vercel (`VERCEL_PROJECT_PRODUCTION_URL`).
+- **Status desativado / arquivado / inexistente**: retorna **HTTP 404 Not Found** sem cabeçalho `Location` e sem expor URLs anteriores.
+- **URL curta e compatibilidade retroativa**: novos códigos iniciam com 5 caracteres aleatórios não sequenciais (ex.: `/q/aB3x9`, escalando automaticamente para 6–8 caracteres em caso de colisão), preservando 100% dos QR Codes existentes de 6–32 caracteres.
 
 ---
 
-## 7. Desenvolvimento Local e Teste de Redirecionamentos
+## 7. Desenvolvimento Local e Testes de Performance e Redirecionamento
 
 ```bash
 npm install
 npm run dev
 ```
 
-### Checklist de testes antes da produção gráfica
+### Checklist de validação com `curl`
 
 1. Crie um QR Code dinâmico apontando para `https://exemplo.com/pagina-a`.
-2. Teste o link permanente `/q/<slug>` com `curl -I` e `curl -IL`:
+2. Verifique os cabeçalhos, a ausência de saltos intermediários e o tempo de resposta (`Server-Timing`):
    ```bash
-   curl -I https://qr.seudominio.com/q/<slug>
-   curl -IL https://qr.seudominio.com/q/<slug>
+   curl -sS -D - -o /dev/null -w "status=%{http_code} ttfb=%{time_starttransfer}s total=%{time_total}s\n" https://qr.seudominio.com/q/aB3x9
    ```
-   Confirme exatamente **um** redirecionamento `HTTP/2 307`, cabeçalho `location: https://exemplo.com/pagina-a` e `cache-control: no-store, no-cache, must-revalidate, proxy-revalidate`.
-3. Altere o link de destino para `https://exemplo.com/pagina-b` e repita `curl -I` — o cabeçalho `location` deve refletir imediatamente a nova URL.
-4. Desative o QR Code no painel e execute `curl -I https://qr.seudominio.com/q/<slug>` — o retorno deve ser `HTTP/2 404` sem cabeçalho `location`.
-5. Antes de enviar lotes para gráfica, imprima uma amostra física no tamanho e substrato finais e teste a leitura em diferentes smartphones e condições de iluminação.
+   Confirme exatamente **um** redirecionamento `HTTP/2 307`, `location: https://exemplo.com/pagina-a` e `cache-control: no-store, no-cache, must-revalidate, proxy-revalidate`.
+3. Verifique a cadeia completa até o destino final (`-L`):
+   ```bash
+   curl -sS -L -D - -o /dev/null -w "redirects=%{num_redirects} final_url=%{url_effective} total=%{time_total}s\n" https://qr.seudominio.com/q/aB3x9
+   ```
+   Confirme `redirects=1` (ou os saltos exclusivos do próprio site de destino) e zero passagem pelo Google AI Studio ou rotas intermediárias.
+4. Altere o link de destino para `https://exemplo.com/pagina-b` e repita o teste — o cabeçalho `location` deve refletir imediatamente a nova URL.
+5. Desative o QR Code no painel e repita o `curl` — o retorno deve ser `HTTP/2 404` sem cabeçalho `location`.
+6. Antes de enviar lotes para gráfica, imprima uma amostra física no tamanho e substrato finais e teste a leitura em diferentes smartphones.

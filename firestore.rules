@@ -21,7 +21,7 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
     function isValidSlug(slug) {
-      return slug is string && slug.size() >= 6 && slug.size() <= 32 && slug.matches('^[a-zA-Z0-9]+$');
+      return slug is string && slug.size() >= 5 && slug.size() <= 32 && slug.matches('^[a-zA-Z0-9]+$');
     }
     function isSafeTargetUrl(url) {
       return url is string && url.size() <= 2048 && (

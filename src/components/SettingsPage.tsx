@@ -287,9 +287,9 @@ export function SettingsPage({
               htmlFor="settings-domain"
               className="block text-xs text-[#667085] dark:text-[#8E95A5]"
             >
-              Domínio próprio usado na geração dos QR Codes (padrão{' '}
+              Domínio próprio ou oficial da Vercel usado na geração dos QR Codes (padrão{' '}
               <code className="font-mono text-[#0F1117] dark:text-white">
-                https://meudominio.com/q/abc123
+                https://dominio.com/q/aB3x9
               </code>
               )
             </label>
@@ -298,34 +298,49 @@ export function SettingsPage({
               type="url"
               value={customBaseUrl}
               onChange={(e) => setCustomBaseUrl(e.target.value)}
-              placeholder="https://meudominio.com ou https://qr.marca.com.br"
+              placeholder="https://qr.seudominio.com ou https://seu-projeto.vercel.app"
               className="w-full px-3.5 py-2 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-white dark:bg-[#16181F] text-sm font-mono text-[#0F1117] dark:text-white focus:outline-none focus:border-[#1060F0]"
             />
             {(() => {
               const activeDomain = (customBaseUrl.trim() || effectiveBaseUrl).replace(/\/+$/, '');
-              const diag = analyzeQrBaseUrl(activeDomain, 'k7m9p2');
-              const sampleUrl = formatPermanentQrUrl(activeDomain, 'k7m9p2');
+              const diag = analyzeQrBaseUrl(activeDomain, 'aB3x9');
+              const sampleUrl = formatPermanentQrUrl(activeDomain, 'aB3x9');
+              const statusLabel = diag.isCustomDomain
+                ? 'Domínio próprio ativo'
+                : diag.isOfficialVercelDomain
+                  ? 'Domínio oficial Vercel (temporário)'
+                  : diag.isAiStudioPreview
+                    ? 'Preview AI Studio (não imprimir)'
+                    : 'Domínio temporário';
+              const statusColor = diag.isCustomDomain
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : diag.isOfficialVercelDomain
+                  ? 'text-[#1060F0] dark:text-[#60A5FA]'
+                  : diag.isAiStudioPreview
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-amber-700 dark:text-amber-400';
+
               return (
                 <div className="p-3 rounded-lg bg-[#F8F9FB] dark:bg-[#16181F] border border-[#E4E7EC] dark:border-[#23252E] space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[#667085] dark:text-[#8E95A5]">
                       Exemplo gravado no QR Code:
                     </span>
-                    <span
-                      className={`font-semibold ${
-                        diag.isCustomDomain
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-700 dark:text-amber-400'
-                      }`}
-                    >
-                      {diag.isCustomDomain ? 'Domínio próprio ativo' : 'Domínio temporário'}
-                    </span>
+                    <span className={`font-semibold ${statusColor}`}>{statusLabel}</span>
                   </div>
                   <code className="block font-mono font-semibold text-[#1060F0] break-all">
                     {sampleUrl}
                   </code>
                   {diag.recommendation && (
-                    <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed pt-1">
+                    <p
+                      className={`text-[11px] leading-relaxed pt-1 ${
+                        diag.isAiStudioPreview
+                          ? 'text-red-700 dark:text-red-300'
+                          : diag.isOfficialVercelDomain
+                            ? 'text-[#475467] dark:text-[#A1A7B8]'
+                            : 'text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
                       {diag.recommendation}
                     </p>
                   )}
@@ -333,9 +348,10 @@ export function SettingsPage({
               );
             })()}
             <p className="text-[11px] text-[#667085] dark:text-[#8E95A5]">
-              Na produção (Vercel), aponte seu domínio próprio no DNS e configure também a variável{' '}
-              <code className="font-mono">PUBLIC_QR_BASE_URL</code>. Consulte{' '}
-              <code className="font-mono">DEPLOY_VERCEL.md</code>.
+              Na produção (Vercel), enquanto não houver domínio próprio, o sistema usa
+              automaticamente o domínio oficial da Vercel. Quando tiver domínio próprio, defina-o
+              aqui e na variável <code className="font-mono">PUBLIC_QR_BASE_URL</code> (consulte{' '}
+              <code className="font-mono">DEPLOY_VERCEL.md</code>).
             </p>
           </div>
         </section>
@@ -367,7 +383,7 @@ export function SettingsPage({
           onChange={setDefaultAppearance}
           previewUrl={formatPermanentQrUrl(
             (customBaseUrl.trim() || effectiveBaseUrl).replace(/\/+$/, ''),
-            'k7m9p2'
+            'aB3x9'
           )}
           logos={logos}
           onNavigateToLogos={onNavigateLogos}

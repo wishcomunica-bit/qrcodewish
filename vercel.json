@@ -3,6 +3,13 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "regions": ["gru1"],
+  "functions": {
+    "api/q/[slug].ts": {
+      "memory": 256,
+      "maxDuration": 5
+    }
+  },
   "rewrites": [
     {
       "source": "/q/:slug",

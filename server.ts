@@ -4,48 +4,25 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { isAiStudioHost, parseDeviceCategory, toDayKey } from './src/utils/validation.ts';
+import { executeDirectQrRedirect } from './src/utils/redirectHandler.ts';
 import {
-  getFirestore,
-  doc,
-  getDocFromServer,
-  setDoc,
-  updateDoc,
-  increment,
-  serverTimestamp,
-} from 'firebase/firestore';
-import { parseDeviceCategory, toDayKey } from './src/utils/validation.ts';
-import {
-  executeDirectQrRedirect,
-  type PublicRedirectRecord,
-} from './src/utils/redirectHandler.ts';
+  fetchPublicRedirectFast,
+  recordScanViaRest,
+  resolveFirestoreRestConfig,
+  scheduleBackgroundTask,
+} from './src/utils/firestoreRest.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase client config (works seamlessly on AI Studio Starter Tier & Vercel without Admin IAM)
+// Load Firebase config once at startup (reused across all requests; zero heavy SDK boot overhead)
 const appletConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
 const appletConfig = fs.existsSync(appletConfigPath)
   ? JSON.parse(fs.readFileSync(appletConfigPath, 'utf8'))
   : {};
 
-const firebaseConfig = {
-  apiKey: process.env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || '',
-  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || '',
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '',
-  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || '',
-  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || '',
-  appId: process.env.VITE_FIREBASE_APP_ID || appletConfig.appId || '',
-};
-
-const firestoreDatabaseId =
-  process.env.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || '(default)';
-
-const fbApp = getApps().length ? getApp() : initializeApp(firebaseConfig);
-const db =
-  firestoreDatabaseId && firestoreDatabaseId !== '(default)'
-    ? getFirestore(fbApp, firestoreDatabaseId)
-    : getFirestore(fbApp);
+const firestoreConfig = resolveFirestoreRestConfig(appletConfig);
 
 /**
  * Verifies a Firebase ID Token via Identity Toolkit lookup (requires no IAM / Admin SDK).
@@ -53,11 +30,11 @@ const db =
 async function verifyFirebaseBearerToken(authHeader: string | undefined): Promise<{ uid: string; email: string } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
-  if (!idToken || idToken.length > 8192 || !firebaseConfig.apiKey) return null;
+  if (!idToken || idToken.length > 8192 || !firestoreConfig.apiKey) return null;
 
   try {
     const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firestoreConfig.apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -109,11 +86,8 @@ async function startServer() {
   // =========================================================================
   app.all('/q/:slug', async (req, res) => {
     await executeDirectQrRedirect(String(req.params.slug || ''), req, res, {
-      lookupRedirect: async (slug) => {
-        const snap = await getDocFromServer(doc(db, 'publicRedirects', slug));
-        if (!snap.exists()) return null;
-        return snap.data() as PublicRedirectRecord;
-      },
+      lookupRedirect: (slug) => fetchPublicRedirectFast(firestoreConfig, slug),
+      scheduleBackground: scheduleBackgroundTask,
       recordScan: async (record, request) => {
         const eventId = `scan_${crypto.randomBytes(10).toString('hex')}`;
         const ua = String(request.headers['user-agent'] || '');
@@ -131,23 +105,16 @@ async function startServer() {
         ).slice(0, 80);
         const dayKey = toDayKey(new Date());
 
-        await Promise.allSettled([
-          setDoc(doc(db, 'scanEvents', eventId), {
-            id: eventId,
-            ownerId: record.ownerId,
-            qrId: record.qrId,
-            slug: record.slug,
-            deviceCategory,
-            country,
-            region,
-            dayKey,
-            scannedAt: serverTimestamp(),
-          }),
-          updateDoc(doc(db, 'qrScanCounters', record.slug), {
-            totalScans: increment(1),
-            lastScannedAt: serverTimestamp(),
-          }),
-        ]);
+        await recordScanViaRest(firestoreConfig, {
+          eventId,
+          ownerId: record.ownerId,
+          qrId: record.qrId,
+          slug: record.slug,
+          deviceCategory,
+          country,
+          region,
+          dayKey,
+        });
       },
     });
   });
@@ -156,24 +123,35 @@ async function startServer() {
   // 2. PUBLIC INFRASTRUCTURE CONFIG (NO SECRETS EXPOSED)
   // =========================================================================
   app.get('/api/config/public', (req, res) => {
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0];
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0];
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
     const inferredOrigin = `${proto}://${host}`;
-    const configuredBase = (process.env.PUBLIC_QR_BASE_URL || '').trim();
-    const publicQrBaseUrl =
-      configuredBase && !configuredBase.includes('seudominio.com')
-        ? configuredBase.replace(/\/+$/, '')
-        : (process.env.APP_URL && !process.env.APP_URL.includes('MY_APP_URL')
-            ? process.env.APP_URL.replace(/\/+$/, '')
-            : inferredOrigin);
+    const configuredBase = (process.env.PUBLIC_QR_BASE_URL || '').trim().replace(/\/+$/, '');
+    const rawVercelProd = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim().replace(/\/+$/, '');
+    const vercelProdBase = rawVercelProd
+      ? /^https?:\/\//i.test(rawVercelProd)
+        ? rawVercelProd
+        : `https://${rawVercelProd}`
+      : '';
+
+    // Never promote Google AI Studio preview URLs (ais-dev / ais-pre) as a production QR base URL
+    let publicQrBaseUrl = '';
+    if (configuredBase && !configuredBase.includes('seudominio.com') && !isAiStudioHost(configuredBase)) {
+      publicQrBaseUrl = configuredBase;
+    } else if (vercelProdBase && !isAiStudioHost(vercelProdBase)) {
+      publicQrBaseUrl = vercelProdBase;
+    } else if (!isAiStudioHost(inferredOrigin)) {
+      publicQrBaseUrl = inferredOrigin;
+    }
 
     const cld = getCloudinaryConfig();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       publicQrBaseUrl,
       cloudinaryConfigured: cld.configured,
       cloudinaryCloudName: cld.configured ? cld.cloudName : '',
-      firebaseProjectId: firebaseConfig.projectId,
-      firestoreDatabaseId,
+      firebaseProjectId: firestoreConfig.projectId,
+      firestoreDatabaseId: firestoreConfig.databaseId,
     });
   });
 

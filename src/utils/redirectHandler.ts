@@ -11,10 +11,11 @@ export type RedirectDecision =
   | { status: 307; location: string }
   | { status: 404; location: null };
 
-const SLUG_REGEX = /^[a-zA-Z0-9]{6,32}$/;
+const SLUG_REGEX = /^[a-zA-Z0-9]{5,32}$/;
 
 /**
- * Validates permanent QR Code slug syntax (6..32 alphanumeric characters).
+ * Validates permanent QR Code slug syntax (5..32 alphanumeric characters).
+ * Preserves full compatibility with existing 6..32 char slugs while supporting new 5-char short slugs.
  */
 export function isValidRedirectSlug(slug: string): boolean {
   return SLUG_REGEX.test(slug);
@@ -78,6 +79,7 @@ export interface MinimalHttpResponse {
 export interface DirectRedirectDeps {
   lookupRedirect: (slug: string) => Promise<PublicRedirectRecord | null>;
   recordScan?: (record: PublicRedirectRecord, req: MinimalHttpRequest) => Promise<void>;
+  scheduleBackground?: (task: Promise<unknown>) => void;
 }
 
 /**
@@ -114,6 +116,7 @@ function sendPlainError(res: MinimalHttpResponse, statusCode: number, text: stri
  * - Active QR with valid destination: exactly ONE HTTP 307 Temporary Redirect directly to Location: <targetUrl>
  * - Disabled, archived, missing, or unconfigured QR: HTTP 404 Not Found with NO Location header
  * - Zero interstitial HTML, zero client-side JS redirects, zero chained hops, zero caching
+ * - Zero synchronous analytics wait: HTTP 307 is flushed immediately; analytics runs asynchronously afterward
  */
 export async function executeDirectQrRedirect(
   slugRaw: string,
@@ -139,7 +142,11 @@ export async function executeDirectQrRedirect(
   }
 
   try {
+    const lookupStarted = performance.now();
     const record = await deps.lookupRedirect(slug);
+    const lookupDurationMs = (performance.now() - lookupStarted).toFixed(1);
+    res.setHeader('Server-Timing', `firestore;dur=${lookupDurationMs}`);
+
     const decision = resolveDirectQrRedirect(record);
 
     if (decision.status === 404) {
@@ -147,21 +154,24 @@ export async function executeDirectQrRedirect(
       return;
     }
 
-    // Record non-PII analytics on GET scans only (never on HEAD probes like `curl -I`)
-    if (!isHead && record && deps.recordScan) {
-      try {
-        await Promise.race([
-          deps.recordScan(record, req),
-          new Promise<void>((resolve) => setTimeout(resolve, 1200)),
-        ]);
-      } catch {
-        // Never block or fail a valid redirect due to analytics write errors
-      }
-    }
-
-    // Single native HTTP 307 Temporary Redirect directly to final destination URL
+    // Flush single native HTTP 307 Temporary Redirect IMMEDIATELY — zero analytics blocking!
     res.setHeader('Location', decision.location);
     res.status(307).end();
+
+    // Schedule non-PII analytics strictly AFTER the redirect response is dispatched (GET only)
+    if (!isHead && record && deps.recordScan) {
+      const analyticsTask = Promise.resolve()
+        .then(() => deps.recordScan!(record, req))
+        .catch(() => {
+          // Never fail or crash the process on background analytics errors
+        });
+
+      if (typeof deps.scheduleBackground === 'function') {
+        deps.scheduleBackground(analyticsTask);
+      } else {
+        void analyticsTask;
+      }
+    }
   } catch (err) {
     console.error('Erro no redirecionamento /q/:slug:', err);
     sendPlainError(res, 503, '503 Service Unavailable', isHead);

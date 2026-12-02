@@ -28,9 +28,10 @@ import {
   type UserProfile,
 } from '../types';
 import {
+  findAvailableShortSlug,
   generateDocumentId,
-  generateRandomSlug,
   getModuleThicknessSpec,
+  isAiStudioHost,
   sanitizeAppearance,
   validateTargetUrl,
 } from '../utils/validation';
@@ -124,6 +125,11 @@ export async function updateUserSettings(
   if (!urlCheck.valid) {
     throw new Error(urlCheck.error || 'Domínio personalizado inválido.');
   }
+  if (urlCheck.normalized && isAiStudioHost(urlCheck.normalized)) {
+    throw new Error(
+      'URLs de preview do Google AI Studio não devem ser usadas como domínio dos QR Codes. Informe seu domínio próprio ou o domínio oficial da Vercel (ex.: https://seu-projeto.vercel.app).'
+    );
+  }
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', uid), {
@@ -150,21 +156,14 @@ export async function updateUserSettings(
 }
 
 /**
- * Allocates a guaranteed unique, short (6-char), non-sequential alphanumeric slug that has NEVER been used before.
+ * Allocates a guaranteed unique, short (5..8 char), non-sequential alphanumeric slug that has NEVER been used before.
+ * Starts at 5 chars (e.g. "aB3x9") and automatically escalates to 6, 7, or 8 chars on collision.
  */
 async function allocateUniqueSlug(): Promise<string> {
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const candidate = generateRandomSlug(6);
-    try {
-      const snap = await getDoc(doc(db, 'usedSlugs', candidate));
-      if (!snap.exists()) {
-        return candidate;
-      }
-    } catch {
-      // Fallback: continue trying with fresh entropy
-    }
-  }
-  return generateRandomSlug(7);
+  return findAvailableShortSlug(async (candidate) => {
+    const snap = await getDoc(doc(db, 'usedSlugs', candidate));
+    return snap.exists();
+  });
 }
 
 export interface CreateQrInput {
