@@ -66,21 +66,38 @@ function loadAppletConfig(): Partial<{ projectId: string; firestoreDatabaseId: s
 
 const appletConfig = loadAppletConfig();
 
+const OFFICIAL_PUBLIC_QR_BASE_URL = 'https://clique-aqui-agora.vercel.app';
+
+function isLegacyQrBaseHost(raw: string): boolean {
+  const value = String(raw || '').trim().toLowerCase();
+  if (!value) return false;
+  let host = value;
+  try {
+    host = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.toLowerCase();
+  } catch {
+    host = value.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
+  }
+  return host === 'qrcodewish.vercel.app';
+}
+
 export default function handler(req: VercelRequest, res: VercelResponse) {
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+  const configuredBase = normalizeOrigin(stripEnv(process.env.PUBLIC_QR_BASE_URL));
+  const vercelProdBase = normalizeOrigin(stripEnv(process.env.VERCEL_PROJECT_PRODUCTION_URL));
 
-  const configuredBase = normalizeOrigin(process.env.PUBLIC_QR_BASE_URL || '');
-  const vercelProdBase = normalizeOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL || '');
-  const requestOrigin = host ? `${proto}://${host}` : '';
-
-  let publicQrBaseUrl = '';
-  if (configuredBase && !configuredBase.includes('seudominio.com') && !isAiStudioHost(configuredBase)) {
+  let publicQrBaseUrl = OFFICIAL_PUBLIC_QR_BASE_URL;
+  if (
+    configuredBase &&
+    !configuredBase.includes('seudominio.com') &&
+    !isAiStudioHost(configuredBase) &&
+    !isLegacyQrBaseHost(configuredBase)
+  ) {
     publicQrBaseUrl = configuredBase;
-  } else if (vercelProdBase && !isAiStudioHost(vercelProdBase)) {
+  } else if (
+    vercelProdBase &&
+    !isAiStudioHost(vercelProdBase) &&
+    !isLegacyQrBaseHost(vercelProdBase)
+  ) {
     publicQrBaseUrl = vercelProdBase;
-  } else if (requestOrigin && !isAiStudioHost(requestOrigin)) {
-    publicQrBaseUrl = requestOrigin;
   }
 
   const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();

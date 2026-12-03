@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isAiStudioHost, parseDeviceCategory, toDayKey } from './src/utils/validation.ts';
+import { parseDeviceCategory, resolveOfficialQrBaseUrl, toDayKey } from './src/utils/validation.ts';
 import { executeDirectQrRedirect } from './src/utils/redirectHandler.ts';
 import {
   fetchPublicRedirectFast,
@@ -122,27 +122,11 @@ async function startServer() {
   // =========================================================================
   // 2. PUBLIC INFRASTRUCTURE CONFIG (NO SECRETS EXPOSED)
   // =========================================================================
-  app.get('/api/config/public', (req, res) => {
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
-    const inferredOrigin = `${proto}://${host}`;
-    const configuredBase = (process.env.PUBLIC_QR_BASE_URL || '').trim().replace(/\/+$/, '');
-    const rawVercelProd = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim().replace(/\/+$/, '');
-    const vercelProdBase = rawVercelProd
-      ? /^https?:\/\//i.test(rawVercelProd)
-        ? rawVercelProd
-        : `https://${rawVercelProd}`
-      : '';
-
-    // Never promote Google AI Studio preview URLs (ais-dev / ais-pre) as a production QR base URL
-    let publicQrBaseUrl = '';
-    if (configuredBase && !configuredBase.includes('seudominio.com') && !isAiStudioHost(configuredBase)) {
-      publicQrBaseUrl = configuredBase;
-    } else if (vercelProdBase && !isAiStudioHost(vercelProdBase)) {
-      publicQrBaseUrl = vercelProdBase;
-    } else if (!isAiStudioHost(inferredOrigin)) {
-      publicQrBaseUrl = inferredOrigin;
-    }
+  app.get('/api/config/public', (_req, res) => {
+    const publicQrBaseUrl = resolveOfficialQrBaseUrl([
+      process.env.PUBLIC_QR_BASE_URL,
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    ]);
 
     const cld = getCloudinaryConfig();
     res.setHeader('Cache-Control', 'no-store');

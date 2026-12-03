@@ -133,13 +133,44 @@ export function generateDocumentId(prefix = 'id'): string {
   return `${prefix}_${hex}`;
 }
 
+export const OFFICIAL_PUBLIC_QR_BASE_URL = 'https://clique-aqui-agora.vercel.app';
+
+const LEGACY_QR_BASE_HOSTS = new Set(['qrcodewish.vercel.app']);
+
 /**
- * Formats the immutable permanent short redirect URL for a QR Code (e.g. https://meudominio.com/q/abc123).
+ * Formats the immutable permanent short redirect URL for a QR Code (e.g. https://clique-aqui-agora.vercel.app/q/abc123).
  * Never appends tracking query parameters, internal IDs, or tokens.
  */
 export function formatPermanentQrUrl(baseUrl: string, slug: string): string {
   const cleaned = baseUrl.trim().replace(/\/+$/, '');
   return `${cleaned}/q/${slug}`;
+}
+
+/**
+ * Returns true if the URL or hostname points to the retired legacy Vercel domain
+ * that was replaced by OFFICIAL_PUBLIC_QR_BASE_URL for new QR Code generation.
+ */
+export function isLegacyQrBaseHost(rawUrlOrHost: string): boolean {
+  const host = extractHostname(rawUrlOrHost);
+  return Boolean(host) && LEGACY_QR_BASE_HOSTS.has(host);
+}
+
+/**
+ * Resolves the active base URL used when generating/exporting QR Code links:
+ * - Honors explicit custom domains (excluding placeholders, AI Studio previews, and the retired legacy domain)
+ * - Falls back consistently to OFFICIAL_PUBLIC_QR_BASE_URL (https://clique-aqui-agora.vercel.app)
+ */
+export function resolveOfficialQrBaseUrl(candidates: Array<string | undefined | null>): string {
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    if (normalized.includes('seudominio.com')) continue;
+    if (isAiStudioHost(normalized)) continue;
+    if (isLegacyQrBaseHost(normalized)) continue;
+    return normalized;
+  }
+  return OFFICIAL_PUBLIC_QR_BASE_URL;
 }
 
 export type BaseUrlHostKind = 'custom' | 'vercel' | 'aistudio_preview' | 'local' | 'temporary_other';

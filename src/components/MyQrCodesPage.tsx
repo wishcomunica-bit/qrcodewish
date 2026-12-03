@@ -1021,7 +1021,7 @@ export function MyQrCodesPage({
                       <Copy className="w-3.5 h-3.5" />
                     </button>
                     <a
-                      href={`/q/${viewQr.slug}`}
+                      href={formatPermanentQrUrl(baseUrl, viewQr.slug)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-1.5 rounded-md border border-[#E4E7EC] dark:border-[#2A2D38] text-[#475467] dark:text-[#A1A7B8] hover:text-[#1060F0]"

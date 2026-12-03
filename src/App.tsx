@@ -24,6 +24,7 @@ import {
   resolveFirebaseAuthError,
   resolveProfileLoadError,
 } from './utils/authErrors';
+import { resolveOfficialQrBaseUrl } from './utils/validation';
 import {
   DEFAULT_QR_APPEARANCE,
   OFFICIAL_LOGO_URL,
@@ -321,10 +322,10 @@ function MainApp() {
   }, [rawQrCodes, scanCounters]);
 
   const effectiveBaseUrl = useMemo(() => {
-    if (profile?.customBaseUrl) return profile.customBaseUrl.replace(/\/+$/, '');
-    if (infraConfig?.publicQrBaseUrl) return infraConfig.publicQrBaseUrl.replace(/\/+$/, '');
-    if (typeof window !== 'undefined') return window.location.origin;
-    return 'http://localhost:3000';
+    return resolveOfficialQrBaseUrl([
+      profile?.customBaseUrl,
+      infraConfig?.publicQrBaseUrl,
+    ]);
   }, [profile?.customBaseUrl, infraConfig?.publicQrBaseUrl]);
 
   const handleSignIn = async () => {

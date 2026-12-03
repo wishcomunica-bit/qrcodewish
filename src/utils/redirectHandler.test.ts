@@ -264,38 +264,70 @@ test('End-to-end curl verification: single-hop 307, non-blocking async analytics
   }
 });
 
-test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagram update, legacy fields, and Vercel ESM handler', async () => {
+test('Global dynamic redirect across 3+ QR codes, official clique-aqui-agora.vercel.app domain, Google->Instagram update, legacy compatibility, and Vercel ESM handler', async () => {
   const { default: vercelRedirectHandler } = await import('../../api/redirect');
   const { default: vercelPublicConfigHandler } = await import('../../api/config/public');
-  const { formatPermanentQrUrl } = await import('./validation');
+  const {
+    formatPermanentQrUrl,
+    OFFICIAL_PUBLIC_QR_BASE_URL,
+    resolveOfficialQrBaseUrl,
+  } = await import('./validation');
   const { buildQrMatrix, buildQrSvg } = await import('./qrEngine');
 
-  // 1. Verify /api/config/public runs cleanly without crashing and targets qrcode-15add / (default)
+  assert.equal(OFFICIAL_PUBLIC_QR_BASE_URL, 'https://clique-aqui-agora.vercel.app');
+  assert.equal(resolveOfficialQrBaseUrl([]), 'https://clique-aqui-agora.vercel.app');
+  assert.equal(
+    resolveOfficialQrBaseUrl(['https://qrcodewish.vercel.app', '']),
+    'https://clique-aqui-agora.vercel.app'
+  );
+  assert.equal(
+    resolveOfficialQrBaseUrl(['https://ais-dev-abc.us-east1.run.app']),
+    'https://clique-aqui-agora.vercel.app'
+  );
+  assert.equal(
+    resolveOfficialQrBaseUrl(['https://qr.minhamarca.com.br/']),
+    'https://qr.minhamarca.com.br'
+  );
+
+  // 1. Verify /api/config/public returns https://clique-aqui-agora.vercel.app even if legacy VERCEL_PROJECT_PRODUCTION_URL is set
+  const prevVercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  const prevPublicBase = process.env.PUBLIC_QR_BASE_URL;
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = 'qrcodewish.vercel.app';
+  delete process.env.PUBLIC_QR_BASE_URL;
+
   let configStatus = 0;
   let configBody: Record<string, unknown> = {};
-  vercelPublicConfigHandler(
-    { headers: { host: 'qrcodewish.vercel.app', 'x-forwarded-proto': 'https' } },
-    {
-      status: (c: number) => {
-        configStatus = c;
-        return {
-          status: () => { throw new Error('unexpected'); },
-          setHeader: () => {},
-          json: (b: unknown) => {
-            configBody = b as Record<string, unknown>;
-          },
-        };
-      },
-      setHeader: () => {},
-      json: (b: unknown) => {
-        configBody = b as Record<string, unknown>;
-      },
-    }
-  );
+  try {
+    vercelPublicConfigHandler(
+      { headers: { host: 'clique-aqui-agora.vercel.app', 'x-forwarded-proto': 'https' } },
+      {
+        status: (c: number) => {
+          configStatus = c;
+          return {
+            status: () => { throw new Error('unexpected'); },
+            setHeader: () => {},
+            json: (b: unknown) => {
+              configBody = b as Record<string, unknown>;
+            },
+          };
+        },
+        setHeader: () => {},
+        json: (b: unknown) => {
+          configBody = b as Record<string, unknown>;
+        },
+      }
+    );
+  } finally {
+    if (prevVercelProd === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevVercelProd;
+    if (prevPublicBase === undefined) delete process.env.PUBLIC_QR_BASE_URL;
+    else process.env.PUBLIC_QR_BASE_URL = prevPublicBase;
+  }
+
   assert.equal(configStatus, 200);
   assert.equal(configBody.firebaseProjectId, 'qrcode-15add');
   assert.equal(configBody.firestoreDatabaseId, '(default)');
-  assert.equal(configBody.publicQrBaseUrl, 'https://qrcodewish.vercel.app');
+  assert.equal(configBody.publicQrBaseUrl, 'https://clique-aqui-agora.vercel.app');
 
   // 2. Mock Firestore REST responses for 3+ distinct QR codes (including legacy field names & schemeless URL)
   const firestoreDocs = new Map<
@@ -359,7 +391,7 @@ test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagr
     return new Response('not mocked', { status: 500 });
   }) as typeof fetch;
 
-  async function invokeRedirect(slugOrUrl: { query?: Record<string, string>; url?: string }) {
+  async function invokeRedirect(slugOrUrl: { query?: Record<string, string>; url?: string; host?: string }) {
     const headers: Record<string, string> = {};
     let statusCode = 0;
     let body = '';
@@ -383,7 +415,10 @@ test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagr
         method: 'GET',
         url: slugOrUrl.url || `/q/${slugOrUrl.query?.slug || ''}`,
         query: slugOrUrl.query,
-        headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
+        headers: {
+          host: slugOrUrl.host || 'clique-aqui-agora.vercel.app',
+          'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+        },
       },
       resObj
     );
@@ -391,26 +426,31 @@ test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagr
   }
 
   try {
-    // Teste 1 — Redirecionamento normal (Google)
-    const permBefore = formatPermanentQrUrl('https://qrcodewish.vercel.app', 'gQ7k2');
-    assert.equal(permBefore, 'https://qrcodewish.vercel.app/q/gQ7k2');
-    const t1 = await invokeRedirect({ query: { slug: 'gQ7k2' } });
+    // Teste 1 — Redirecionamento normal no novo domínio (Google)
+    const permBefore = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'gQ7k2');
+    assert.equal(permBefore, 'https://clique-aqui-agora.vercel.app/q/gQ7k2');
+    const t1 = await invokeRedirect({ query: { slug: 'gQ7k2' }, host: 'clique-aqui-agora.vercel.app' });
     assert.equal(t1.statusCode, 307);
     assert.equal(t1.headers['location'], 'https://www.google.com');
     assert.match(t1.headers['cache-control'], /no-store/);
 
     // Teste 2 & 3 — Alteração de destino (Google -> Instagram) preservando endereço permanente idêntico
+    // E confirmando compatibilidade tanto no novo domínio quanto no domínio antigo (qrcodewish.vercel.app)
     firestoreDocs.set('gQ7k2', {
       fields: {
         ...firestoreDocs.get('gQ7k2')!.fields,
         targetUrl: { stringValue: 'https://www.instagram.com' },
       },
     });
-    const permAfter = formatPermanentQrUrl('https://qrcodewish.vercel.app', 'gQ7k2');
+    const permAfter = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'gQ7k2');
     assert.equal(permAfter, permBefore, 'Permanent URL must remain identical after target update');
-    const t2 = await invokeRedirect({ query: { slug: 'gQ7k2' } });
-    assert.equal(t2.statusCode, 307);
-    assert.equal(t2.headers['location'], 'https://www.instagram.com');
+    const t2NewDomain = await invokeRedirect({ query: { slug: 'gQ7k2' }, host: 'clique-aqui-agora.vercel.app' });
+    assert.equal(t2NewDomain.statusCode, 307);
+    assert.equal(t2NewDomain.headers['location'], 'https://www.instagram.com');
+
+    const t2OldDomain = await invokeRedirect({ query: { slug: 'gQ7k2' }, host: 'qrcodewish.vercel.app' });
+    assert.equal(t2OldDomain.statusCode, 307);
+    assert.equal(t2OldDomain.headers['location'], 'https://www.instagram.com');
 
     // Teste 4 — Novo QR Code + extração por path (incluindo trailing slash /q/new9K/)
     firestoreDocs.set('new9K', {
@@ -422,7 +462,7 @@ test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagr
         targetUrl: { stringValue: 'https://www.google.com/maps' },
       },
     });
-    const t4 = await invokeRedirect({ url: '/q/new9K/' });
+    const t4 = await invokeRedirect({ url: '/q/new9K/', host: 'clique-aqui-agora.vercel.app' });
     assert.equal(t4.statusCode, 307);
     assert.equal(t4.headers['location'], 'https://www.google.com/maps');
 
@@ -439,7 +479,7 @@ test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagr
     assert.equal(t5.headers['location'], undefined);
 
     // Teste 6 — Universalidade (modelos visuais distintos + compatibilidade legado destinationUrl/active)
-    const legacyRes = await invokeRedirect({ query: { slug: 'leg88x' } });
+    const legacyRes = await invokeRedirect({ query: { slug: 'leg88x' }, host: 'qrcodewish.vercel.app' });
     assert.equal(legacyRes.statusCode, 307);
     assert.equal(legacyRes.headers['location'], 'https://www.google.com');
 
@@ -449,7 +489,7 @@ test('Global dynamic redirect across 3+ QR codes, visual models, Google->Instagr
       { model: 'rounded_corners', moduleThickness: 'extra_reinforced' },
     ];
     for (const cfg of models) {
-      const permanentUrl = formatPermanentQrUrl('https://qrcodewish.vercel.app', 'gQ7k2');
+      const permanentUrl = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'gQ7k2');
       const appearance = {
         model: cfg.model,
         moduleThickness: cfg.moduleThickness,

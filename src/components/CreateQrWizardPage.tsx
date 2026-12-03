@@ -608,7 +608,7 @@ export function CreateQrWizardPage({
                       Copiar
                     </button>
                     <a
-                      href={`/q/${createdQr.slug}`}
+                      href={formatPermanentQrUrl(baseUrl, createdQr.slug)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-[#2A2D38] text-xs font-medium text-[#0F1117] dark:text-white hover:bg-white dark:hover:bg-[#23252E]"
