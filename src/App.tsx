@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -15,12 +13,8 @@ import {
   googleProvider,
 } from './lib/firebase';
 import {
-  buildEmptyRedirectReturnMessage,
-  choosePrimaryAuthMethod,
   clearAuthRedirectPending,
-  hasRecentAuthRedirectPending,
   isEmbeddedInIframe,
-  markAuthRedirectPending,
   resolveFirebaseAuthError,
   resolveProfileLoadError,
 } from './utils/authErrors';
@@ -75,17 +69,10 @@ function MainApp() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [signingInLabel, setSigningInLabel] = useState('Autenticando...');
-  const [resolvingRedirect, setResolvingRedirect] = useState<boolean>(
-    () => !isEmbeddedInIframe() && hasRecentAuthRedirectPending()
-  );
   const [authError, setAuthError] = useState<string | null>(null);
-  const [showPopupFallback, setShowPopupFallback] = useState(false);
   const authInFlightRef = useRef(false);
   const verifiedUidRef = useRef<string | null>(null);
   const pendingVerificationRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
-  const hadPendingRedirectRef = useRef<boolean>(
-    !isEmbeddedInIframe() && hasRecentAuthRedirectPending()
-  );
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
@@ -142,13 +129,12 @@ function MainApp() {
       .catch(() => {});
   }, []);
 
-  // Reset in-flight auth lock if user navigates back from Google OAuth page via browser bfcache
+  // Reset in-flight auth lock if page is restored from browser bfcache
   useEffect(() => {
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
         authInFlightRef.current = false;
         setSigningIn(false);
-        setResolvingRedirect(false);
       }
     };
     window.addEventListener('pageshow', handlePageShow);
@@ -172,12 +158,10 @@ function MainApp() {
   const revokeUnauthorizedSession = useCallback(
     async (message: string) => {
       clearAuthRedirectPending();
-      hadPendingRedirectRef.current = false;
       authInFlightRef.current = false;
       clearAuthenticatedData();
       setSigningIn(false);
       setVerifyingAccess(false);
-      setShowPopupFallback(false);
       setAuthError(message);
       setActivePage('dashboard');
       try {
@@ -189,18 +173,13 @@ function MainApp() {
     [clearAuthenticatedData]
   );
 
-  // Coordinated Firebase Auth lifecycle: persistence -> getRedirectResult + onAuthStateChanged -> strict allowlist gate
+  // Coordinated Firebase Auth lifecycle: persistence -> onAuthStateChanged -> strict Firebase email allowlist gate
   useEffect(() => {
     let active = true;
-    const inIframe = isEmbeddedInIframe();
-    let authStateSettled = false;
-    let redirectSettled = inIframe;
-    let redirectErrorRecorded = false;
-    let authorizationDenied = false;
-    let authenticatedUser: User | null = null;
-    let redirectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    clearAuthRedirectPending();
+    void ensureAuthPersistence();
 
-    const verifyAndLoadAuthorizedUser = (fbUser: User, redirectToDashboard = false): Promise<void> => {
+    const verifyAndLoadAuthorizedUser = (fbUser: User): Promise<void> => {
       if (verifiedUidRef.current === fbUser.uid) {
         return Promise.resolve();
       }
@@ -217,8 +196,6 @@ function MainApp() {
         if (!active) return;
 
         if (!decision.authorized) {
-          authorizationDenied = true;
-          authenticatedUser = null;
           await revokeUnauthorizedSession(decision.message || UNAUTHORIZED_EMAIL_MESSAGE);
           return;
         }
@@ -227,21 +204,14 @@ function MainApp() {
           const loaded = await ensureUserProfile(fbUser);
           if (!active) return;
           verifiedUidRef.current = fbUser.uid;
-          authenticatedUser = fbUser;
           setUser(fbUser);
           setProfile(loaded);
           setIsAuthorized(true);
           setTheme(loaded.theme);
           setAuthError(null);
-          setShowPopupFallback(false);
-          if (redirectToDashboard) {
-            setActivePage('dashboard');
-          }
         } catch (err) {
           if (!active) return;
           if (isPermissionDeniedError(err)) {
-            authorizationDenied = true;
-            authenticatedUser = null;
             await revokeUnauthorizedSession(UNAUTHORIZED_EMAIL_MESSAGE);
             return;
           }
@@ -267,108 +237,25 @@ function MainApp() {
       return task;
     };
 
-    const finalizeStartupIfReady = () => {
-      if (!active || !authStateSettled || !redirectSettled) return;
-      if (
-        hadPendingRedirectRef.current &&
-        !authenticatedUser &&
-        !auth.currentUser &&
-        !authorizationDenied
-      ) {
-        hadPendingRedirectRef.current = false;
-        clearAuthRedirectPending();
-        if (!redirectErrorRecorded) {
-          setAuthError(
-            buildEmptyRedirectReturnMessage(
-              window.location.hostname,
-              FIREBASE_RUNTIME_INFO.authDomain
-            )
-          );
-          setShowPopupFallback(true);
-        }
-      }
-      setResolvingRedirect(false);
-      setAuthReady(true);
-    };
-
-    const persistenceReady = ensureAuthPersistence();
-
-    if (!inIframe) {
-      const redirectResultWithTimeout = persistenceReady.then(() =>
-        Promise.race([
-          getRedirectResult(auth),
-          new Promise<null>((resolve) => {
-            redirectTimeoutId = setTimeout(() => resolve(null), 8000);
-          }),
-        ])
-      );
-
-      redirectResultWithTimeout
-        .then(async (result) => {
-          if (!active) return;
-          if (result?.user) {
-            hadPendingRedirectRef.current = false;
-            clearAuthRedirectPending();
-            authInFlightRef.current = false;
-            setSigningIn(false);
-            await verifyAndLoadAuthorizedUser(result.user, true);
-          }
-        })
-        .catch((err) => {
-          if (!active) return;
-          redirectErrorRecorded = true;
-          hadPendingRedirectRef.current = false;
-          clearAuthRedirectPending();
-          authInFlightRef.current = false;
-          setSigningIn(false);
-          const resolved = resolveFirebaseAuthError(err, {
-            hostname: window.location.hostname,
-            inIframe: false,
-            projectId: FIREBASE_RUNTIME_INFO.projectId,
-            authDomain: FIREBASE_RUNTIME_INFO.authDomain,
-            method: 'redirect',
-          });
-          console.error('Firebase Auth getRedirectResult error:', resolved.code, err);
-          setAuthError(resolved.message);
-          if (resolved.canTryPopupFallback) {
-            setShowPopupFallback(true);
-          }
-        })
-        .finally(() => {
-          if (redirectTimeoutId !== null) {
-            clearTimeout(redirectTimeoutId);
-            redirectTimeoutId = null;
-          }
-          if (!active) return;
-          redirectSettled = true;
-          finalizeStartupIfReady();
-        });
-    }
-
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
 
       if (fbUser) {
-        hadPendingRedirectRef.current = false;
-        clearAuthRedirectPending();
         authInFlightRef.current = false;
         setSigningIn(false);
-        await verifyAndLoadAuthorizedUser(fbUser, false);
+        await verifyAndLoadAuthorizedUser(fbUser);
       } else {
-        authenticatedUser = null;
         clearAuthenticatedData();
         setVerifyingAccess(false);
       }
 
-      authStateSettled = true;
-      finalizeStartupIfReady();
+      if (active) {
+        setAuthReady(true);
+      }
     });
 
     return () => {
       active = false;
-      if (redirectTimeoutId !== null) {
-        clearTimeout(redirectTimeoutId);
-      }
       unsub();
     };
   }, [clearAuthenticatedData, revokeUnauthorizedSession]);
@@ -436,61 +323,16 @@ function MainApp() {
   }, [profile?.customBaseUrl, infraConfig?.publicQrBaseUrl]);
 
   const handleSignIn = async () => {
-    if (authInFlightRef.current || signingIn || resolvingRedirect) return;
-    authInFlightRef.current = true;
-    setAuthError(null);
-    setSigningIn(true);
-
-    const inIframe = isEmbeddedInIframe();
-    const method = choosePrimaryAuthMethod(inIframe);
-
-    try {
-      await ensureAuthPersistence();
-
-      if (method === 'redirect') {
-        setSigningInLabel('Redirecionando para o Google...');
-        markAuthRedirectPending();
-        await signInWithRedirect(auth, googleProvider);
-        // Browser navigates to Google; keep lock active until unload or bfcache restore
-        return;
-      }
-
-      setSigningInLabel('Autenticando...');
-      await signInWithPopup(auth, googleProvider);
-      authInFlightRef.current = false;
-      setSigningIn(false);
-    } catch (err) {
-      if (method === 'redirect') {
-        clearAuthRedirectPending();
-      }
-      const resolved = resolveFirebaseAuthError(err, {
-        hostname: window.location.hostname,
-        inIframe,
-        projectId: FIREBASE_RUNTIME_INFO.projectId,
-        authDomain: FIREBASE_RUNTIME_INFO.authDomain,
-        method,
-      });
-      console.error(`Firebase Auth ${method} error:`, resolved.code, err);
-      setAuthError(resolved.message);
-      if (resolved.canTryPopupFallback) {
-        setShowPopupFallback(true);
-      }
-      authInFlightRef.current = false;
-      setSigningIn(false);
-    }
-  };
-
-  const handleSignInPopupFallback = async () => {
-    if (authInFlightRef.current || signingIn || resolvingRedirect) return;
+    if (authInFlightRef.current || signingIn || verifyingAccess) return;
     authInFlightRef.current = true;
     setAuthError(null);
     setSigningIn(true);
     setSigningInLabel('Abrindo janela do Google...');
-    clearAuthRedirectPending();
 
     try {
-      await ensureAuthPersistence();
+      // Trigger signInWithPopup synchronously inside the user click gesture so browsers allow the pop-up directly
       await signInWithPopup(auth, googleProvider);
+      setActivePage('dashboard');
     } catch (err) {
       const resolved = resolveFirebaseAuthError(err, {
         hostname: window.location.hostname,
@@ -499,7 +341,7 @@ function MainApp() {
         authDomain: FIREBASE_RUNTIME_INFO.authDomain,
         method: 'popup',
       });
-      console.error('Firebase Auth popup fallback error:', resolved.code, err);
+      console.error('Firebase Auth popup error:', resolved.code, err);
       setAuthError(resolved.message);
     } finally {
       authInFlightRef.current = false;
@@ -510,7 +352,6 @@ function MainApp() {
   const handleSignOut = async () => {
     clearAuthRedirectPending();
     setAuthError(null);
-    setShowPopupFallback(false);
     clearAuthenticatedData();
     await signOut(auth);
     setActivePage('dashboard');
@@ -533,42 +374,31 @@ function MainApp() {
     }
   };
 
-  if (!authReady || resolvingRedirect) {
+  if (!authReady) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8F9FB] dark:bg-[#09090B] gap-4 p-6">
         <div className="bg-black px-5 py-3 rounded-xl">
           <img
             src={OFFICIAL_LOGO_URL}
-            alt="QR CODE DINÂMICO"
+            alt="WISH"
             referrerPolicy="no-referrer"
             className="h-8 w-auto object-contain"
           />
         </div>
         <p className="text-sm text-[#667085] dark:text-[#8E95A5]">
-          {verifyingAccess
-            ? 'Verificando autorização da conta...'
-            : resolvingRedirect
-              ? 'Concluindo autenticação com Google...'
-              : 'Conectando ao Firebase Firestore...'}
+          {verifyingAccess ? 'Verificando autorização...' : 'Carregando...'}
         </p>
       </div>
     );
   }
 
   if (!user || !isAuthorized || !profile) {
-    const isUnauthorizedMessage = authError === UNAUTHORIZED_EMAIL_MESSAGE;
     return (
       <LoginView
         onSignIn={handleSignIn}
-        onSignInPopupFallback={
-          !isEmbeddedInIframe() && !isUnauthorizedMessage ? handleSignInPopupFallback : undefined
-        }
         signingIn={signingIn || verifyingAccess}
         signingInLabel={verifyingAccess ? 'Verificando autorização...' : signingInLabel}
         error={authError}
-        showPopupFallback={showPopupFallback && !isUnauthorizedMessage}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
       />
     );
   }

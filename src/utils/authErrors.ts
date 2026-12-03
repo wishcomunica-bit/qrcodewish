@@ -77,11 +77,10 @@ export function isEmbeddedInIframe(): boolean {
 
 /**
  * Selects the primary Google sign-in method:
- * - Top-level browsers (desktop & mobile, e.g. qrcodewish.vercel.app): 'redirect' (avoids popup blockers)
- * - Embedded iframe preview: 'popup' (required because Google denies OAuth inside iframes)
+ * Always uses direct pop-up (`signInWithPopup`) over the current page without redirecting.
  */
-export function choosePrimaryAuthMethod(inIframe = isEmbeddedInIframe()): AuthMethod {
-  return inIframe ? 'popup' : 'redirect';
+export function choosePrimaryAuthMethod(_inIframe = isEmbeddedInIframe()): AuthMethod {
+  return 'popup';
 }
 
 function getSafeSessionStorage(storage?: StorageLike | null): StorageLike | null {
@@ -196,11 +195,9 @@ export function resolveFirebaseAuthError(
     case 'auth/popup-blocked':
       return {
         code,
-        message: inIframe
-          ? `O navegador bloqueou a janela popup do Google. Permita popups para este endereço e tente novamente. ${suffix}`
-          : `O navegador bloqueou a janela popup do Google. Use o botão principal "Entrar com Google" (redirecionamento) ou libere popups neste site. ${suffix}`,
+        message: `O navegador bloqueou a janela pop-up do Google. Permita pop-ups para este site e tente novamente. ${suffix}`,
         canTryPopupFallback: false,
-        canTryRedirectFallback: !inIframe,
+        canTryRedirectFallback: false,
       };
 
     case 'auth/operation-not-supported-in-this-environment':

@@ -36,8 +36,8 @@ test('cleanEnvValue and cleanAuthDomain sanitize quotes, spaces, protocols, and 
   assert.equal(cleanAuthDomain(''), '');
 });
 
-test('choosePrimaryAuthMethod prefers redirect outside iframes and popup inside iframes', () => {
-  assert.equal(choosePrimaryAuthMethod(false), 'redirect');
+test('choosePrimaryAuthMethod always selects direct popup across desktop, mobile, and iframes', () => {
+  assert.equal(choosePrimaryAuthMethod(false), 'popup');
   assert.equal(choosePrimaryAuthMethod(true), 'popup');
 });
 
@@ -91,7 +91,7 @@ test('resolveFirebaseAuthError reports exact cause, projectId, and hostname with
     { code: 'auth/popup-blocked' },
     { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'popup' }
   );
-  assert.equal(popupBlocked.canTryRedirectFallback, true);
+  assert.equal(popupBlocked.canTryRedirectFallback, false);
   assert.match(popupBlocked.message, /auth\/popup-blocked/);
 
   const refererBlocked = resolveFirebaseAuthError(
