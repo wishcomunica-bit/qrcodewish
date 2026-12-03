@@ -20,6 +20,7 @@ test('Rules enforce rules_version 2 and verified email on writes', () => {
 
 test('All blueprint collections are explicitly matched', () => {
   const requiredCollections = [
+    'match /authorizedUsers/{email}',
     'match /users/{userId}',
     'match /qrCodes/{qrId}',
     'match /publicRedirects/{slug}',
@@ -33,6 +34,29 @@ test('All blueprint collections are explicitly matched', () => {
   for (const col of requiredCollections) {
     assert.ok(rules.includes(col), `Missing rule block for ${col}`);
   }
+});
+
+test('Email allowlist enforces verified email lookup and blocks client writes or enumeration on authorizedUsers', () => {
+  assert.match(rules, /function normalizedAuthEmail\(\)\s*\{\s*return request\.auth\.token\.email\.lower\(\);\s*\}/);
+  assert.match(
+    rules,
+    /function isAuthorizedUser\(\)[\s\S]*?authorizedUsers\/\$\(normalizedAuthEmail\(\)\)[\s\S]*?\.data\.active == true/
+  );
+  assert.match(
+    rules,
+    /match \/authorizedUsers\/\{email\}[\s\S]*?allow get: if isVerifiedUser\(\)[\s\S]*?email == normalizedAuthEmail\(\);[\s\S]*?allow list: if false;[\s\S]*?allow create, update, delete: if false;/
+  );
+  assert.match(rules, /incoming\(\)\.email\.lower\(\) == normalizedAuthEmail\(\)/);
+  assert.match(rules, /incoming\(\)\.email == existing\(\)\.email/);
+});
+
+test('All protected collections enforce isAuthorizedUser() instead of raw isSignedIn()', () => {
+  assert.match(rules, /function isOwner\(userId\)\s*\{\s*return isAuthorizedUser\(\) && request\.auth\.uid == userId;\s*\}/);
+  // Ensure no collection rule uses raw isSignedIn() for access
+  assert.doesNotMatch(rules, /allow (get|list|read|create|update|delete):[^\n]*\bisSignedIn\(\)/);
+  // Ensure no collection other than /authorizedUsers/{email} uses isVerifiedUser() directly
+  const withoutAllowlistBlock = rules.replace(/match \/authorizedUsers\/\{email\}[\s\S]*?\n    \}/, '');
+  assert.doesNotMatch(withoutAllowlistBlock, /allow (get|list|read|create|update|delete):[^\n]*\bisVerifiedUser\(\)/);
 });
 
 test('Public redirect prevents list enumeration and enforces safe http/https URLs', () => {
@@ -60,6 +84,7 @@ test('Scan counter restricts public updates strictly to +1 atomic increment', ()
 test('No blanket authenticated list reads exist', () => {
   assert.doesNotMatch(rules, /allow list:\s*if\s*isSignedIn\(\)\s*;/);
   assert.doesNotMatch(rules, /allow read:\s*if\s*isSignedIn\(\)\s*;/);
+  assert.doesNotMatch(rules, /allow list:\s*if\s*isAuthorizedUser\(\)\s*;/);
 });
 
 test('Appearance validator strictly constrains moduleThickness enum while preserving legacy QR docs', () => {

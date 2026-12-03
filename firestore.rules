@@ -12,10 +12,32 @@ service cloud.firestore {
     function existing() { return resource.data; }
     function isSignedIn() { return request.auth != null; }
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 254;
+    }
+    function normalizedAuthEmail() {
+      return request.auth.token.email.lower();
+    }
+    function isValidEmailDocId(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 254
+        && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+    function hasExplicitAuthDoc() {
+      return exists(/databases/$(database)/documents/authorizedUsers/$(normalizedAuthEmail()));
+    }
+    function isAuthorizedUser() {
+      return isVerifiedUser() && (
+        (hasExplicitAuthDoc() && get(/databases/$(database)/documents/authorizedUsers/$(normalizedAuthEmail())).data.active == true) ||
+        (normalizedAuthEmail() == 'jacksonkennedyedit@gmail.com' && !hasExplicitAuthDoc())
+      );
     }
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isAuthorizedUser() && request.auth.uid == userId;
     }
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -81,7 +103,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'theme', 'customBaseUrl', 'defaultAppearance', 'createdAt', 'updatedAt'])
         && data.uid == userId
         && data.displayName is string && data.displayName.size() <= 120
-        && data.email is string && data.email.size() <= 254
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && (data.theme == 'light' || data.theme == 'dark')
         && data.customBaseUrl is string && data.customBaseUrl.size() <= 256 && (data.customBaseUrl == '' || data.customBaseUrl.matches('^https?://[^\\s]+$'))
         && isValidAppearance(data.defaultAppearance)
@@ -197,21 +219,30 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // === 1. Users (PII isolated strictly to owner) ===
+    // === 0. Authorized Users Allowlist (Managed strictly via Firebase Console / Admin) ===
+    match /authorizedUsers/{email} {
+      allow get: if isVerifiedUser()
+        && isValidEmailDocId(email)
+        && email == normalizedAuthEmail();
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // === 1. Users (PII isolated strictly to authorized owner) ===
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
+      allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
+        && incoming().email.lower() == normalizedAuthEmail()
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -226,9 +257,9 @@ service cloud.firestore {
 
     // === 2. Dynamic QR Codes ===
     match /qrCodes/{qrId} {
-      allow get: if isValidId(qrId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow get: if isValidId(qrId) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isAuthorizedUser()
         && isValidId(qrId)
         && isValidQrCode(incoming(), qrId)
         && incoming().ownerId == request.auth.uid
@@ -237,7 +268,7 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/publicRedirects/$(incoming().slug))
         && existsAfter(/databases/$(database)/documents/usedSlugs/$(incoming().slug))
         && existsAfter(/databases/$(database)/documents/qrScanCounters/$(incoming().slug));
-      allow update: if isVerifiedUser()
+      allow update: if isAuthorizedUser()
         && isValidId(qrId)
         && isValidQrCode(incoming(), qrId)
         && existing().ownerId == request.auth.uid
@@ -267,12 +298,12 @@ service cloud.firestore {
     match /publicRedirects/{slug} {
       allow get: if isValidSlug(slug);
       allow list: if false;
-      allow create: if isVerifiedUser()
+      allow create: if isAuthorizedUser()
         && isValidSlug(slug)
         && isValidPublicRedirect(incoming(), slug)
         && incoming().ownerId == request.auth.uid
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isAuthorizedUser()
         && isValidSlug(slug)
         && isValidPublicRedirect(incoming(), slug)
         && existing().ownerId == request.auth.uid
@@ -295,9 +326,9 @@ service cloud.firestore {
 
     // === 4. Used Slugs Registry (Immutable, never reused) ===
     match /usedSlugs/{slug} {
-      allow get: if isValidSlug(slug) && isSignedIn();
+      allow get: if isValidSlug(slug) && isAuthorizedUser();
       allow list: if false;
-      allow create: if isVerifiedUser()
+      allow create: if isAuthorizedUser()
         && isValidSlug(slug)
         && isValidUsedSlug(incoming(), slug)
         && incoming().ownerId == request.auth.uid
@@ -307,9 +338,9 @@ service cloud.firestore {
 
     // === 5. Efficient Per-QR Scan Counters ===
     match /qrScanCounters/{slug} {
-      allow get: if isValidSlug(slug) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow get: if isValidSlug(slug) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isAuthorizedUser()
         && isValidSlug(slug)
         && isValidScanCounter(incoming(), slug)
         && incoming().ownerId == request.auth.uid
@@ -328,15 +359,15 @@ service cloud.firestore {
 
     // === 6. Logo Library ===
     match /logos/{logoId} {
-      allow get: if isValidId(logoId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow get: if isValidId(logoId) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isAuthorizedUser()
         && isValidId(logoId)
         && isValidLogo(incoming(), logoId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isAuthorizedUser()
         && isValidId(logoId)
         && isValidLogo(incoming(), logoId)
         && existing().ownerId == request.auth.uid
@@ -346,16 +377,16 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
-      allow delete: if isVerifiedUser()
+      allow delete: if isAuthorizedUser()
         && isValidId(logoId)
         && existing().ownerId == request.auth.uid;
     }
 
     // === 7. Redirect History (Immutable audit trail) ===
     match /redirectHistory/{historyId} {
-      allow get: if isValidId(historyId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow get: if isValidId(historyId) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isAuthorizedUser()
         && isValidId(historyId)
         && isValidRedirectHistory(incoming(), historyId)
         && incoming().ownerId == request.auth.uid
@@ -367,8 +398,8 @@ service cloud.firestore {
 
     // === 8. Scan Events (Non-PII analytics; public create validated against publicRedirects) ===
     match /scanEvents/{eventId} {
-      allow get: if isValidId(eventId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(eventId) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
       allow create: if isValidId(eventId)
         && isValidScanEvent(incoming(), eventId)
         && incoming().scannedAt == request.time
@@ -380,9 +411,9 @@ service cloud.firestore {
 
     // === 9. Activity Logs (Immutable admin trail) ===
     match /activityLogs/{logId} {
-      allow get: if isValidId(logId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerifiedUser()
+      allow get: if isValidId(logId) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isAuthorizedUser()
         && isValidId(logId)
         && isValidActivityLog(incoming(), logId)
         && incoming().ownerId == request.auth.uid

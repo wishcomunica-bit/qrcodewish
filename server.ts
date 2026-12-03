@@ -11,6 +11,7 @@ import {
   recordScanViaRest,
   resolveFirestoreRestConfig,
   scheduleBackgroundTask,
+  verifyAuthorizedBearerToken,
 } from './src/utils/firestoreRest.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,35 +24,6 @@ const appletConfig = fs.existsSync(appletConfigPath)
   : {};
 
 const firestoreConfig = resolveFirestoreRestConfig(appletConfig);
-
-/**
- * Verifies a Firebase ID Token via Identity Toolkit lookup (requires no IAM / Admin SDK).
- */
-async function verifyFirebaseBearerToken(authHeader: string | undefined): Promise<{ uid: string; email: string } | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken || idToken.length > 8192 || !firestoreConfig.apiKey) return null;
-
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firestoreConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
-    };
-    const user = data.users?.[0];
-    if (!user?.localId || !user.emailVerified) return null;
-    return { uid: user.localId, email: user.email || '' };
-  } catch {
-    return null;
-  }
-}
 
 function getCloudinaryConfig() {
   const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
@@ -143,11 +115,15 @@ async function startServer() {
   // 3. SECURE SERVER-SIGNED CLOUDINARY UPLOAD & DELETE ROUTES
   // =========================================================================
   app.post('/api/cloudinary/sign', async (req, res) => {
-    const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!verifiedUser) {
-      res.status(401).json({ error: 'Autenticação necessária para enviar logotipos.' });
+    const authResult = await verifyAuthorizedBearerToken(
+      firestoreConfig,
+      req.headers.authorization
+    );
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
       return;
     }
+    const verifiedUser = authResult.user;
 
     const cld = getCloudinaryConfig();
     if (!cld.configured) {
@@ -172,11 +148,15 @@ async function startServer() {
   });
 
   app.post('/api/cloudinary/delete', async (req, res) => {
-    const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!verifiedUser) {
-      res.status(401).json({ error: 'Autenticação necessária.' });
+    const authResult = await verifyAuthorizedBearerToken(
+      firestoreConfig,
+      req.headers.authorization
+    );
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
       return;
     }
+    const verifiedUser = authResult.user;
 
     const cld = getCloudinaryConfig();
     if (!cld.configured) {

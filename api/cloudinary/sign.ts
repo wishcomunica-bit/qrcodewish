@@ -13,7 +13,24 @@ interface VercelResponse {
   json: (body: unknown) => void;
 }
 
-function loadAppletApiKey(): string {
+const UNAUTHORIZED_EMAIL_MESSAGE =
+  'Este endereço de e-mail não possui autorização para acessar a plataforma. Entre em contato com o administrador.';
+const BOOTSTRAP_ADMIN_EMAIL = 'jacksonkennedyedit@gmail.com';
+
+interface FirebaseRuntimeConfig {
+  apiKey: string;
+  projectId: string;
+  databaseId: string;
+}
+
+function stripQuotes(raw: string | undefined): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+}
+
+function loadAppletConfig(): Partial<{ apiKey: string; projectId: string; firestoreDatabaseId: string }> {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.join(process.cwd(), 'firebase-applet-config.json'),
@@ -22,42 +39,100 @@ function loadAppletApiKey(): string {
   for (const candidate of candidates) {
     try {
       if (fs.existsSync(candidate)) {
-        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { apiKey?: string };
-        if (parsed.apiKey) return String(parsed.apiKey).trim();
+        return JSON.parse(fs.readFileSync(candidate, 'utf8')) as Partial<{
+          apiKey: string;
+          projectId: string;
+          firestoreDatabaseId: string;
+        }>;
       }
     } catch {
       // Try next path
     }
   }
-  return '';
+  return {};
 }
 
-const fallbackApiKey = loadAppletApiKey();
+const fallbackConfig = loadAppletConfig();
 
-async function verifyToken(authHeader: string | undefined): Promise<{ uid: string } | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+function resolveRuntimeConfig(): FirebaseRuntimeConfig {
+  return {
+    apiKey: stripQuotes(process.env.VITE_FIREBASE_API_KEY) || stripQuotes(fallbackConfig.apiKey),
+    projectId: stripQuotes(process.env.VITE_FIREBASE_PROJECT_ID) || stripQuotes(fallbackConfig.projectId),
+    databaseId:
+      stripQuotes(process.env.VITE_FIREBASE_DATABASE_ID) ||
+      stripQuotes(fallbackConfig.firestoreDatabaseId) ||
+      '(default)',
+  };
+}
+
+type AuthCheckResult =
+  | { ok: true; uid: string; email: string }
+  | { ok: false; status: 401 | 403; error: string };
+
+async function verifyAuthorizedToken(authHeader: string | undefined): Promise<AuthCheckResult> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Autenticação necessária.' };
+  }
   const idToken = authHeader.slice(7).trim();
-  const envApiKey = String(process.env.VITE_FIREBASE_API_KEY || '')
-    .trim()
-    .replace(/^(['"])(.*)\1$/, '$2')
-    .trim();
-  const apiKey = envApiKey || fallbackApiKey;
-  if (!idToken || !apiKey) return null;
+  const cfg = resolveRuntimeConfig();
+  if (!idToken || idToken.length > 8192 || !cfg.apiKey || !cfg.projectId) {
+    return { ok: false, status: 401, error: 'Autenticação necessária.' };
+  }
+
   try {
     const r = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(5000),
       }
     );
-    if (!r.ok) return null;
-    const data = (await r.json()) as { users?: Array<{ localId?: string; emailVerified?: boolean }> };
+    if (!r.ok) {
+      return { ok: false, status: 401, error: 'Sessão inválida ou expirada.' };
+    }
+    const data = (await r.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
     const u = data.users?.[0];
-    return u?.localId && u.emailVerified ? { uid: u.localId } : null;
+    if (!u?.localId || u.emailVerified !== true || !u.email) {
+      return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
+    }
+
+    const normalizedEmail = u.email.trim().toLowerCase();
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/authorizedUsers/${encodeURIComponent(
+      normalizedEmail
+    )}?key=${encodeURIComponent(cfg.apiKey)}`;
+
+    const authDocRes = await fetch(docUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (authDocRes.status === 200) {
+      const payload = (await authDocRes.json()) as {
+        fields?: { active?: { booleanValue?: boolean } };
+      };
+      if (payload.fields?.active?.booleanValue === true) {
+        return { ok: true, uid: u.localId, email: normalizedEmail };
+      }
+      return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
+    }
+
+    if (authDocRes.status === 404 && normalizedEmail === BOOTSTRAP_ADMIN_EMAIL) {
+      return { ok: true, uid: u.localId, email: normalizedEmail };
+    }
+
+    return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
   } catch {
-    return null;
+    return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
   }
 }
 
@@ -70,9 +145,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const authHeader = Array.isArray(req.headers.authorization)
     ? req.headers.authorization[0]
     : req.headers.authorization;
-  const user = await verifyToken(authHeader);
-  if (!user) {
-    res.status(401).json({ error: 'Autenticação necessária.' });
+  const authCheck = await verifyAuthorizedToken(authHeader);
+  if (!authCheck.ok) {
+    res.status(authCheck.status).json({ error: authCheck.error });
     return;
   }
 
@@ -89,7 +164,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const timestamp = Math.floor(Date.now() / 1000);
-  const folder = `${baseFolder}/${user.uid}`;
+  const folder = `${baseFolder}/${authCheck.uid}`;
   const signature = crypto
     .createHash('sha1')
     .update(`folder=${folder}&timestamp=${timestamp}${apiSecret}`)

@@ -1,5 +1,18 @@
 {
   "entities": {
+    "AuthorizedUser": {
+      "title": "AuthorizedUser",
+      "description": "Allowlist entry keyed by lowercase verified email address controlling administrative access to the platform.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "active": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["admin", "operator"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "active"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Authenticated user account preferences, theme, and auto-saved default QR appearance.",
@@ -147,6 +160,10 @@
     }
   },
   "firestore": {
+    "/authorizedUsers/{email}": {
+      "schema": { "$ref": "#/entities/AuthorizedUser" },
+      "description": "Admin-managed email allowlist controlling who can authenticate and access the platform."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user account profile, theme, and auto-saved default QR appearance."

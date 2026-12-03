@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -15,6 +16,15 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  AUTH_VERIFICATION_NETWORK_ERROR_MESSAGE,
+  UNAUTHORIZED_EMAIL_MESSAGE,
+  evaluateEmailAuthorization,
+  isPermissionDeniedError,
+  isValidNormalizedEmail,
+  normalizeAuthEmail,
+  type AuthorizationDecision,
+} from '../utils/authAccess';
 import {
   DEFAULT_QR_APPEARANCE,
   type ActivityLogRecord,
@@ -42,6 +52,84 @@ function tsToDate(val: unknown): Date | null {
     return (val as { toDate: () => Date }).toDate();
   }
   return null;
+}
+
+/**
+ * Verifies against Firebase Firestore (`authorizedUsers/{email}`) whether the authenticated
+ * Google user is authorized to access the platform.
+ * Always reads fresh data from the server (`getDocFromServer`) and fails closed on errors.
+ */
+export async function verifyUserAuthorization(user: User): Promise<AuthorizationDecision> {
+  const normalized = normalizeAuthEmail(user.email);
+
+  if (!normalized || user.emailVerified !== true || !isValidNormalizedEmail(normalized)) {
+    return evaluateEmailAuthorization({
+      email: user.email,
+      emailVerified: user.emailVerified,
+      docExists: false,
+    });
+  }
+
+  try {
+    const snap = await getDocFromServer(doc(db, 'authorizedUsers', normalized));
+    return evaluateEmailAuthorization({
+      email: normalized,
+      emailVerified: user.emailVerified,
+      docExists: snap.exists(),
+      docActive: snap.exists() ? snap.data()?.active : undefined,
+    });
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      return {
+        authorized: false,
+        email: normalized,
+        reason: 'permission_denied',
+        message: UNAUTHORIZED_EMAIL_MESSAGE,
+      };
+    }
+    return {
+      authorized: false,
+      email: normalized,
+      reason: 'verification_error',
+      message: AUTH_VERIFICATION_NETWORK_ERROR_MESSAGE,
+    };
+  }
+}
+
+/**
+ * Watches the current user's allowlist record in real time so any admin revocation
+ * (`active: false` or document deletion) immediately terminates the active session.
+ */
+export function subscribeUserAuthorization(
+  email: string,
+  emailVerified: boolean,
+  onRevoked: (message: string) => void
+): Unsubscribe {
+  const normalized = normalizeAuthEmail(email);
+  if (!isValidNormalizedEmail(normalized) || !emailVerified) {
+    onRevoked(UNAUTHORIZED_EMAIL_MESSAGE);
+    return () => {};
+  }
+
+  return onSnapshot(
+    doc(db, 'authorizedUsers', normalized),
+    (snap) => {
+      const decision = evaluateEmailAuthorization({
+        email: normalized,
+        emailVerified,
+        docExists: snap.exists(),
+        docActive: snap.exists() ? snap.data()?.active : undefined,
+      });
+      if (!decision.authorized) {
+        onRevoked(decision.message || UNAUTHORIZED_EMAIL_MESSAGE);
+      }
+    },
+    (err) => {
+      if (isPermissionDeniedError(err)) {
+        onRevoked(UNAUTHORIZED_EMAIL_MESSAGE);
+      }
+    }
+  );
 }
 
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
@@ -593,7 +681,8 @@ export async function logBackupAction(ownerId: string, action: string, details: 
 
 export function subscribeUserProfile(
   uid: string,
-  onData: (profile: Partial<UserProfile>) => void
+  onData: (profile: Partial<UserProfile>) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = `users/${uid}`;
   return onSnapshot(
@@ -613,7 +702,10 @@ export function subscribeUserProfile(
         updatedAt: tsToDate(d.updatedAt),
       });
     },
-    (err) => handleFirestoreError(err, OperationType.GET, path)
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.GET, path);
+    }
   );
 }
 
@@ -662,7 +754,8 @@ export function subscribeOwnerQrCodes(
 
 export function subscribeOwnerScanCounters(
   uid: string,
-  onData: (map: Record<string, { totalScans: number; lastScannedAt: Date | null }>) => void
+  onData: (map: Record<string, { totalScans: number; lastScannedAt: Date | null }>) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(collection(db, 'qrScanCounters'), where('ownerId', '==', uid));
   return onSnapshot(
@@ -678,13 +771,17 @@ export function subscribeOwnerScanCounters(
       }
       onData(map);
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, 'qrScanCounters')
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, 'qrScanCounters');
+    }
   );
 }
 
 export function subscribeOwnerLogos(
   uid: string,
-  onData: (items: LogoAsset[]) => void
+  onData: (items: LogoAsset[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(collection(db, 'logos'), where('ownerId', '==', uid));
   return onSnapshot(
@@ -711,13 +808,17 @@ export function subscribeOwnerLogos(
         .sort((a, b) => (b.createdAt?.getTime() || 0) - (a.createdAt?.getTime() || 0));
       onData(items);
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, 'logos')
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, 'logos');
+    }
   );
 }
 
 export function subscribeOwnerRedirectHistory(
   uid: string,
-  onData: (items: RedirectHistoryRecord[]) => void
+  onData: (items: RedirectHistoryRecord[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(collection(db, 'redirectHistory'), where('ownerId', '==', uid));
   return onSnapshot(
@@ -740,13 +841,17 @@ export function subscribeOwnerRedirectHistory(
         .sort((a, b) => (b.changedAt?.getTime() || 0) - (a.changedAt?.getTime() || 0));
       onData(items);
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, 'redirectHistory')
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, 'redirectHistory');
+    }
   );
 }
 
 export function subscribeOwnerScanEvents(
   uid: string,
-  onData: (items: ScanEventRecord[]) => void
+  onData: (items: ScanEventRecord[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(collection(db, 'scanEvents'), where('ownerId', '==', uid));
   return onSnapshot(
@@ -770,13 +875,17 @@ export function subscribeOwnerScanEvents(
         .sort((a, b) => (b.scannedAt?.getTime() || 0) - (a.scannedAt?.getTime() || 0));
       onData(items);
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, 'scanEvents')
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, 'scanEvents');
+    }
   );
 }
 
 export function subscribeOwnerActivityLogs(
   uid: string,
-  onData: (items: ActivityLogRecord[]) => void
+  onData: (items: ActivityLogRecord[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(collection(db, 'activityLogs'), where('ownerId', '==', uid));
   return onSnapshot(
@@ -798,6 +907,9 @@ export function subscribeOwnerActivityLogs(
         .sort((a, b) => (b.createdAt?.getTime() || 0) - (a.createdAt?.getTime() || 0));
       onData(items);
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, 'activityLogs')
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, 'activityLogs');
+    }
   );
 }

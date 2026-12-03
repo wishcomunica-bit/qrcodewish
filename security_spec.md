@@ -9,9 +9,10 @@
 5. **Safe URL Protocol Enforcement**: Target URLs stored in `qrCodes` and `publicRedirects` must either be empty (`""`, representing "sem destino configurado") or strictly match `^https?://.+` — blocking `javascript:`, `data:`, and `file:` schemes at both application and Firestore rules layers.
 6. **Terminal State Locking**: Once a QR Code reaches `status == 'archived'`, no further updates are permitted.
 7. **Temporal Integrity**: All `createdAt`, `updatedAt`, `changedAt`, `scannedAt`, and `lastScannedAt` timestamps must strictly equal `request.time`.
-8. **Verified Identity**: All authenticated administrative writes require `request.auth.token.email_verified == true`.
+8. **Verified Identity & Email Allowlist Enforcement**: Every authenticated administrative read and write across all protected collections (`users`, `qrCodes`, `publicRedirects` writes, `usedSlugs`, `qrScanCounters` reads/creates, `logos`, `redirectHistory`, `scanEvents` reads, `activityLogs`) requires `request.auth != null`, `request.auth.token.email_verified == true`, and an active allowlist record at `/authorizedUsers/{request.auth.token.email.lower()}` with `active == true` (with a safe non-overriding bootstrap fallback for the owner admin email when no explicit document exists yet).
+9. **Locked Allowlist Governance**: `/authorizedUsers/{email}` permits `get` strictly for the caller's own verified lowercase email (`email == request.auth.token.email.lower()`), and denies `list`, `create`, `update`, and `delete` from all clients so unauthorized users cannot enumerate approved emails or self-authorize.
 
-## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
+## 2. The "Dirty Dozen" + Allowlist Adversarial Payloads (Must Return PERMISSION_DENIED)
 
 1. **Identity Spoofing on QR Create**: User A creates `qrCodes/qr_1` with `ownerId: "user_B"`.
 2. **Shadow Field Injection on User Profile**: User A updates `users/user_A` adding a ghost field `isAdmin: true`.
@@ -25,3 +26,7 @@
 10. **Terminal State Resurrection**: User A attempts to update a `qrCodes` document whose existing `status` is `'archived'`.
 11. **Backdated Timestamp Tampering**: User A creates `redirectHistory/h1` with a client-forged timestamp instead of `request.time`.
 12. **Unverified Email Write**: Caller with `email_verified: false` attempts to create a `logos` document or modify a `qrCodes` document.
+13. **Unauthorized Google Account Access**: Verified Google account not present in `/authorizedUsers/{email}` (or with `active: false`) attempts to create `/users/{uid}` or read/write `qrCodes`, `logos`, `publicRedirects`, `redirectHistory`, `scanEvents`, `qrScanCounters`, or `activityLogs`.
+14. **Self-Authorization Escalation**: Verified Google account attempts `create` or `update` on `/authorizedUsers/{their_email}` to grant themselves `active: true`.
+15. **Allowlist Enumeration / Cross-Email Probe**: Verified Google account attempts `list` on `/authorizedUsers` or `get` on `/authorizedUsers/{other_email}`.
+16. **Profile Email Spoofing**: Authorized user attempts to create `/users/{uid}` with an `email` field different from `request.auth.token.email`.

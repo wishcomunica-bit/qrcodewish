@@ -24,6 +24,10 @@ import {
   resolveFirebaseAuthError,
   resolveProfileLoadError,
 } from './utils/authErrors';
+import {
+  UNAUTHORIZED_EMAIL_MESSAGE,
+  isPermissionDeniedError,
+} from './utils/authAccess';
 import { resolveOfficialQrBaseUrl } from './utils/validation';
 import {
   DEFAULT_QR_APPEARANCE,
@@ -47,8 +51,10 @@ import {
   subscribeOwnerRedirectHistory,
   subscribeOwnerScanCounters,
   subscribeOwnerScanEvents,
+  subscribeUserAuthorization,
   subscribeUserProfile,
   updateUserTheme,
+  verifyUserAuthorization,
 } from './services/firestoreService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastContainer, type ToastItem } from './components/ToastContainer';
@@ -64,6 +70,8 @@ import { SettingsPage } from './components/SettingsPage';
 function MainApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [isAuthorized, setIsAuthorized] = useState(false);
+  const [verifyingAccess, setVerifyingAccess] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [signingInLabel, setSigningInLabel] = useState('Autenticando...');
@@ -73,7 +81,8 @@ function MainApp() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [showPopupFallback, setShowPopupFallback] = useState(false);
   const authInFlightRef = useRef(false);
-  const profileLoadUidRef = useRef<string | null>(null);
+  const verifiedUidRef = useRef<string | null>(null);
+  const pendingVerificationRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const hadPendingRedirectRef = useRef<boolean>(
     !isEmbeddedInIframe() && hasRecentAuthRedirectPending()
   );
@@ -146,38 +155,126 @@ function MainApp() {
     return () => window.removeEventListener('pageshow', handlePageShow);
   }, []);
 
-  // Coordinated Firebase Auth lifecycle: persistence -> getRedirectResult + onAuthStateChanged
+  const clearAuthenticatedData = useCallback(() => {
+    verifiedUidRef.current = null;
+    pendingVerificationRef.current = null;
+    setIsAuthorized(false);
+    setUser(null);
+    setProfile(null);
+    setRawQrCodes([]);
+    setScanCounters({});
+    setLogos([]);
+    setRedirectHistory([]);
+    setScanEvents([]);
+    setActivityLogs([]);
+  }, []);
+
+  const revokeUnauthorizedSession = useCallback(
+    async (message: string) => {
+      clearAuthRedirectPending();
+      hadPendingRedirectRef.current = false;
+      authInFlightRef.current = false;
+      clearAuthenticatedData();
+      setSigningIn(false);
+      setVerifyingAccess(false);
+      setShowPopupFallback(false);
+      setAuthError(message);
+      setActivePage('dashboard');
+      try {
+        await signOut(auth);
+      } catch (err) {
+        console.error('Erro ao encerrar sessão não autorizada:', err);
+      }
+    },
+    [clearAuthenticatedData]
+  );
+
+  // Coordinated Firebase Auth lifecycle: persistence -> getRedirectResult + onAuthStateChanged -> strict allowlist gate
   useEffect(() => {
     let active = true;
     const inIframe = isEmbeddedInIframe();
-    const hadPendingRedirect = hadPendingRedirectRef.current;
     let authStateSettled = false;
     let redirectSettled = inIframe;
     let redirectErrorRecorded = false;
+    let authorizationDenied = false;
     let authenticatedUser: User | null = null;
     let redirectTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
-    const loadProfileOnce = async (fbUser: User) => {
-      if (profileLoadUidRef.current === fbUser.uid) return;
-      profileLoadUidRef.current = fbUser.uid;
-      try {
-        const loaded = await ensureUserProfile(fbUser);
-        if (!active) return;
-        setProfile(loaded);
-        setTheme(loaded.theme);
-        setAuthError(null);
-        setShowPopupFallback(false);
-      } catch (err) {
-        if (!active) return;
-        profileLoadUidRef.current = null;
-        console.error('Erro ao inicializar perfil do usuário no Firestore:', err);
-        setAuthError(resolveProfileLoadError(err));
+    const verifyAndLoadAuthorizedUser = (fbUser: User, redirectToDashboard = false): Promise<void> => {
+      if (verifiedUidRef.current === fbUser.uid) {
+        return Promise.resolve();
       }
+      if (pendingVerificationRef.current && pendingVerificationRef.current.uid === fbUser.uid) {
+        return pendingVerificationRef.current.promise;
+      }
+
+      const task = (async () => {
+        if (!active) return;
+        setVerifyingAccess(true);
+        setIsAuthorized(false);
+
+        const decision = await verifyUserAuthorization(fbUser);
+        if (!active) return;
+
+        if (!decision.authorized) {
+          authorizationDenied = true;
+          authenticatedUser = null;
+          await revokeUnauthorizedSession(decision.message || UNAUTHORIZED_EMAIL_MESSAGE);
+          return;
+        }
+
+        try {
+          const loaded = await ensureUserProfile(fbUser);
+          if (!active) return;
+          verifiedUidRef.current = fbUser.uid;
+          authenticatedUser = fbUser;
+          setUser(fbUser);
+          setProfile(loaded);
+          setIsAuthorized(true);
+          setTheme(loaded.theme);
+          setAuthError(null);
+          setShowPopupFallback(false);
+          if (redirectToDashboard) {
+            setActivePage('dashboard');
+          }
+        } catch (err) {
+          if (!active) return;
+          if (isPermissionDeniedError(err)) {
+            authorizationDenied = true;
+            authenticatedUser = null;
+            await revokeUnauthorizedSession(UNAUTHORIZED_EMAIL_MESSAGE);
+            return;
+          }
+          verifiedUidRef.current = null;
+          setIsAuthorized(false);
+          setUser(null);
+          setProfile(null);
+          console.error('Erro ao inicializar perfil do usuário no Firestore:', err);
+          setAuthError(resolveProfileLoadError(err));
+          await signOut(auth).catch(() => {});
+        } finally {
+          if (active) {
+            setVerifyingAccess(false);
+          }
+        }
+      })().finally(() => {
+        if (pendingVerificationRef.current?.uid === fbUser.uid) {
+          pendingVerificationRef.current = null;
+        }
+      });
+
+      pendingVerificationRef.current = { uid: fbUser.uid, promise: task };
+      return task;
     };
 
     const finalizeStartupIfReady = () => {
       if (!active || !authStateSettled || !redirectSettled) return;
-      if (hadPendingRedirect && !authenticatedUser && !auth.currentUser) {
+      if (
+        hadPendingRedirectRef.current &&
+        !authenticatedUser &&
+        !auth.currentUser &&
+        !authorizationDenied
+      ) {
         hadPendingRedirectRef.current = false;
         clearAuthRedirectPending();
         if (!redirectErrorRecorded) {
@@ -213,11 +310,8 @@ function MainApp() {
             hadPendingRedirectRef.current = false;
             clearAuthRedirectPending();
             authInFlightRef.current = false;
-            authenticatedUser = result.user;
             setSigningIn(false);
-            setUser(result.user);
-            setActivePage('dashboard');
-            await loadProfileOnce(result.user);
+            await verifyAndLoadAuthorizedUser(result.user, true);
           }
         })
         .catch((err) => {
@@ -253,24 +347,17 @@ function MainApp() {
 
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
-      authenticatedUser = fbUser;
-      setUser(fbUser);
 
       if (fbUser) {
         hadPendingRedirectRef.current = false;
         clearAuthRedirectPending();
         authInFlightRef.current = false;
         setSigningIn(false);
-        await loadProfileOnce(fbUser);
+        await verifyAndLoadAuthorizedUser(fbUser, false);
       } else {
-        profileLoadUidRef.current = null;
-        setProfile(null);
-        setRawQrCodes([]);
-        setScanCounters({});
-        setLogos([]);
-        setRedirectHistory([]);
-        setScanEvents([]);
-        setActivityLogs([]);
+        authenticatedUser = null;
+        clearAuthenticatedData();
+        setVerifyingAccess(false);
       }
 
       authStateSettled = true;
@@ -284,30 +371,50 @@ function MainApp() {
       }
       unsub();
     };
-  }, []);
+  }, [clearAuthenticatedData, revokeUnauthorizedSession]);
 
-  // Attach owner-scoped Firestore real-time listeners strictly AFTER auth is ready
+  // Attach owner-scoped Firestore real-time listeners strictly AFTER auth AND allowlist authorization succeed
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !isAuthorized || !profile) return;
     const uid = user.uid;
+    let revoked = false;
+
+    const handleRevocation = (message: string) => {
+      if (revoked) return;
+      revoked = true;
+      void revokeUnauthorizedSession(message);
+    };
+
+    const handleListenerError = (err: unknown) => {
+      if (isPermissionDeniedError(err)) {
+        handleRevocation(UNAUTHORIZED_EMAIL_MESSAGE);
+      } else {
+        console.error('Erro no listener do Firestore:', err);
+      }
+    };
 
     const unsubs = [
-      subscribeUserProfile(uid, (partial) => {
-        setProfile((prev) => (prev ? { ...prev, ...partial } : prev));
-        if (partial.theme) setTheme(partial.theme);
-      }),
-      subscribeOwnerQrCodes(uid, setRawQrCodes),
-      subscribeOwnerScanCounters(uid, setScanCounters),
-      subscribeOwnerLogos(uid, setLogos),
-      subscribeOwnerRedirectHistory(uid, setRedirectHistory),
-      subscribeOwnerScanEvents(uid, setScanEvents),
-      subscribeOwnerActivityLogs(uid, setActivityLogs),
+      subscribeUserAuthorization(user.email || '', user.emailVerified, handleRevocation),
+      subscribeUserProfile(
+        uid,
+        (partial) => {
+          setProfile((prev) => (prev ? { ...prev, ...partial } : prev));
+          if (partial.theme) setTheme(partial.theme);
+        },
+        handleListenerError
+      ),
+      subscribeOwnerQrCodes(uid, setRawQrCodes, handleListenerError),
+      subscribeOwnerScanCounters(uid, setScanCounters, handleListenerError),
+      subscribeOwnerLogos(uid, setLogos, handleListenerError),
+      subscribeOwnerRedirectHistory(uid, setRedirectHistory, handleListenerError),
+      subscribeOwnerScanEvents(uid, setScanEvents, handleListenerError),
+      subscribeOwnerActivityLogs(uid, setActivityLogs, handleListenerError),
     ];
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user]);
+  }, [authReady, user, isAuthorized, profile, revokeUnauthorizedSession]);
 
   // Merge scan counters into QR Code records
   const qrCodes = useMemo<QrCodeRecord[]>(() => {
@@ -402,7 +509,9 @@ function MainApp() {
 
   const handleSignOut = async () => {
     clearAuthRedirectPending();
-    profileLoadUidRef.current = null;
+    setAuthError(null);
+    setShowPopupFallback(false);
+    clearAuthenticatedData();
     await signOut(auth);
     setActivePage('dashboard');
   };
@@ -436,23 +545,28 @@ function MainApp() {
           />
         </div>
         <p className="text-sm text-[#667085] dark:text-[#8E95A5]">
-          {resolvingRedirect
-            ? 'Concluindo autenticação com Google...'
-            : 'Conectando ao Firebase Firestore...'}
+          {verifyingAccess
+            ? 'Verificando autorização da conta...'
+            : resolvingRedirect
+              ? 'Concluindo autenticação com Google...'
+              : 'Conectando ao Firebase Firestore...'}
         </p>
       </div>
     );
   }
 
-  if (!user || !profile) {
+  if (!user || !isAuthorized || !profile) {
+    const isUnauthorizedMessage = authError === UNAUTHORIZED_EMAIL_MESSAGE;
     return (
       <LoginView
         onSignIn={handleSignIn}
-        onSignInPopupFallback={!isEmbeddedInIframe() ? handleSignInPopupFallback : undefined}
-        signingIn={signingIn}
-        signingInLabel={signingInLabel}
+        onSignInPopupFallback={
+          !isEmbeddedInIframe() && !isUnauthorizedMessage ? handleSignInPopupFallback : undefined
+        }
+        signingIn={signingIn || verifyingAccess}
+        signingInLabel={verifyingAccess ? 'Verificando autorização...' : signingInLabel}
         error={authError}
-        showPopupFallback={showPopupFallback}
+        showPopupFallback={showPopupFallback && !isUnauthorizedMessage}
         theme={theme}
         onToggleTheme={handleToggleTheme}
       />

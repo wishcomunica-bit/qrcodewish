@@ -238,3 +238,117 @@ export function scheduleBackgroundTask(task: Promise<unknown>): void {
 
   void safeTask;
 }
+
+export interface VerifiedAuthorizedUser {
+  uid: string;
+  email: string;
+}
+
+export type BearerAuthResult =
+  | { ok: true; user: VerifiedAuthorizedUser }
+  | { ok: false; status: 401 | 403; error: string };
+
+/**
+ * Verifies a Firebase ID Token via Identity Toolkit and enforces the Firestore
+ * `/authorizedUsers/{email}` allowlist using the caller's own verified Bearer token.
+ * Fails closed on any missing token, unverified email, inactive/missing allowlist doc,
+ * or Firestore permission/network error.
+ */
+export async function verifyAuthorizedBearerToken(
+  config: FirestoreRestConfig,
+  authHeader: string | undefined,
+  options: {
+    fetchImpl?: typeof fetch;
+    bootstrapAdminEmail?: string;
+    timeoutMs?: number;
+  } = {}
+): Promise<BearerAuthResult> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 5000;
+
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Autenticação necessária.' };
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 8192 || !config.apiKey || !config.projectId) {
+    return { ok: false, status: 401, error: 'Autenticação necessária.' };
+  }
+
+  try {
+    const lookupRes = await fetchFn(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(config.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+    if (!lookupRes.ok) {
+      return { ok: false, status: 401, error: 'Sessão inválida ou expirada.' };
+    }
+
+    const lookupData = (await lookupRes.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
+    const fbUser = lookupData.users?.[0];
+    if (!fbUser?.localId || fbUser.emailVerified !== true || !fbUser.email) {
+      return {
+        ok: false,
+        status: 403,
+        error:
+          'Este endereço de e-mail não possui autorização para acessar a plataforma. Entre em contato com o administrador.',
+      };
+    }
+
+    const normalizedEmail = fbUser.email.trim().toLowerCase();
+    const bootstrapEmail = (options.bootstrapAdminEmail ?? 'jacksonkennedyedit@gmail.com')
+      .trim()
+      .toLowerCase();
+
+    const dbPath = buildDatabasePath(config);
+    const rawDocUrl = `${FIRESTORE_REST_ORIGIN}/${dbPath}/documents/authorizedUsers/${encodeURIComponent(normalizedEmail)}`;
+    const docUrl = appendApiKey(rawDocUrl, config.apiKey);
+
+    const authDocRes = await fetchFn(docUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (authDocRes.status === 200) {
+      const docPayload = (await authDocRes.json()) as FirestoreRestDocument;
+      if (docPayload.fields?.active?.booleanValue === true) {
+        return { ok: true, user: { uid: fbUser.localId, email: normalizedEmail } };
+      }
+      return {
+        ok: false,
+        status: 403,
+        error:
+          'Este endereço de e-mail não possui autorização para acessar a plataforma. Entre em contato com o administrador.',
+      };
+    }
+
+    if (authDocRes.status === 404 && bootstrapEmail && normalizedEmail === bootstrapEmail) {
+      return { ok: true, user: { uid: fbUser.localId, email: normalizedEmail } };
+    }
+
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Este endereço de e-mail não possui autorização para acessar a plataforma. Entre em contato com o administrador.',
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Não foi possível validar a autorização da conta no momento. Tente novamente.',
+    };
+  }
+}
+
