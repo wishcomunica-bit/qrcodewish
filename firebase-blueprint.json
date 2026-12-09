@@ -58,13 +58,13 @@
         "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "productName": { "type": "string", "maxLength": 140 },
         "targetUrl": { "type": "string", "maxLength": 2048 },
         "status": { "type": "string", "enum": ["active", "disabled", "archived"] },
         "scanExperience": { "type": "object", "description": "Optional public interstitial page configuration synced atomically with the parent QR code." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["slug", "qrId", "ownerId", "productName", "targetUrl", "status", "updatedAt"]
+      "required": ["slug", "qrId", "ownerId", "targetUrl", "status", "updatedAt"]
     },
     "UsedSlug": {
       "title": "UsedSlug",

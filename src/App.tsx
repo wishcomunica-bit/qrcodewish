@@ -119,15 +119,26 @@ function MainApp() {
     else root.classList.remove('dark');
   }, [theme]);
 
-  // Fetch non-secret server runtime infrastructure config
+  // Fetch runtime infrastructure config strictly AFTER verified allowlist authorization succeeds
   useEffect(() => {
-    fetch('/api/config/public')
+    if (!authReady || !user || !isAuthorized) return;
+    let active = true;
+    user
+      .getIdToken()
+      .then((token) =>
+        fetch('/api/config/public', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      )
       .then((res) => (res.ok ? res.json() : null))
       .then((data: PublicInfrastructureConfig | null) => {
-        if (data) setInfraConfig(data);
+        if (active && data) setInfraConfig(data);
       })
       .catch(() => {});
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, isAuthorized]);
 
   // Reset in-flight auth lock if page is restored from browser bfcache
   useEffect(() => {
@@ -147,6 +158,7 @@ function MainApp() {
     setIsAuthorized(false);
     setUser(null);
     setProfile(null);
+    setInfraConfig(null);
     setRawQrCodes([]);
     setScanCounters({});
     setLogos([]);

@@ -13,6 +13,7 @@ import {
   scheduleBackgroundTask,
   verifyAuthorizedBearerToken,
 } from './src/utils/firestoreRest.ts';
+import { createSlidingWindowRateLimiter, getClientIp } from './src/utils/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +25,10 @@ const appletConfig = fs.existsSync(appletConfigPath)
   : {};
 
 const firestoreConfig = resolveFirestoreRestConfig(appletConfig);
+
+const redirectRateLimiter = createSlidingWindowRateLimiter({ maxRequests: 180, windowMs: 60_000 });
+const configRateLimiter = createSlidingWindowRateLimiter({ maxRequests: 60, windowMs: 60_000 });
+const cloudinaryRateLimiter = createSlidingWindowRateLimiter({ maxRequests: 30, windowMs: 60_000 });
 
 function getCloudinaryConfig() {
   const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
@@ -53,10 +58,29 @@ async function startServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '1mb' }));
 
+  // Global defense-in-depth security & anti-indexing headers (compatible with iframe previews & Google pop-ups)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
   // =========================================================================
   // 1. PUBLIC PERMANENT QR DIRECT REDIRECT ROUTE (SINGLE HTTP 307 / 404)
   // =========================================================================
   app.all('/q/:slug', async (req, res) => {
+    const ip = getClientIp(req.headers, req.ip);
+    const limit = redirectRateLimiter.check(`q:${ip}`);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(429).type('text/plain; charset=utf-8').send('429 Too Many Requests');
+      return;
+    }
+
     await executeDirectQrRedirect(String(req.params.slug || ''), req, res, {
       lookupRedirect: (slug) => fetchPublicRedirectFast(firestoreConfig, slug),
       scheduleBackground: scheduleBackgroundTask,
@@ -92,16 +116,34 @@ async function startServer() {
   });
 
   // =========================================================================
-  // 2. PUBLIC INFRASTRUCTURE CONFIG (NO SECRETS EXPOSED)
+  // 2. AUTHENTICATED INFRASTRUCTURE CONFIG (REQUIRES AUTHORIZED BEARER TOKEN)
   // =========================================================================
-  app.get('/api/config/public', (_req, res) => {
+  app.get('/api/config/public', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    const ip = getClientIp(req.headers, req.ip);
+    const limit = configRateLimiter.check(`cfg:${ip}`);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+      res.status(429).json({ error: 'Muitas solicitações. Tente novamente em instantes.' });
+      return;
+    }
+
+    const authResult = await verifyAuthorizedBearerToken(
+      firestoreConfig,
+      req.headers.authorization
+    );
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+
     const publicQrBaseUrl = resolveOfficialQrBaseUrl([
       process.env.PUBLIC_QR_BASE_URL,
       process.env.VERCEL_PROJECT_PRODUCTION_URL,
     ]);
 
     const cld = getCloudinaryConfig();
-    res.setHeader('Cache-Control', 'no-store');
     res.json({
       publicQrBaseUrl,
       cloudinaryConfigured: cld.configured,
@@ -115,6 +157,16 @@ async function startServer() {
   // 3. SECURE SERVER-SIGNED CLOUDINARY UPLOAD & DELETE ROUTES
   // =========================================================================
   app.post('/api/cloudinary/sign', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    const ip = getClientIp(req.headers, req.ip);
+    const limit = cloudinaryRateLimiter.check(`cld:${ip}`);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+      res.status(429).json({ error: 'Muitas solicitações. Tente novamente em instantes.' });
+      return;
+    }
+
     const authResult = await verifyAuthorizedBearerToken(
       firestoreConfig,
       req.headers.authorization
@@ -148,6 +200,16 @@ async function startServer() {
   });
 
   app.post('/api/cloudinary/delete', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    const ip = getClientIp(req.headers, req.ip);
+    const limit = cloudinaryRateLimiter.check(`cld:${ip}`);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+      res.status(429).json({ error: 'Muitas solicitações. Tente novamente em instantes.' });
+      return;
+    }
+
     const authResult = await verifyAuthorizedBearerToken(
       firestoreConfig,
       req.headers.authorization

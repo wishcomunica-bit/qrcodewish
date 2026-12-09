@@ -11,12 +11,51 @@ interface VercelRequest {
 
 interface VercelResponse {
   status: (code: number) => VercelResponse;
+  setHeader?: (name: string, value: string) => void;
   json: (body: unknown) => void;
 }
 
 const UNAUTHORIZED_EMAIL_MESSAGE =
   'Este endereço de e-mail não possui autorização para acessar a plataforma. Entre em contato com o administrador.';
-const BOOTSTRAP_ADMIN_EMAIL = 'jacksonkennedyedit@gmail.com';
+
+const RATE_LIMIT_MAX = 30;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const rateBuckets = new Map<string, number[]>();
+
+function getClientIp(headers: Record<string, string | string[] | undefined>): string {
+  const xff = Array.isArray(headers['x-forwarded-for'])
+    ? headers['x-forwarded-for'][0]
+    : headers['x-forwarded-for'];
+  if (xff) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first.slice(0, 64);
+  }
+  const realIp = Array.isArray(headers['x-real-ip']) ? headers['x-real-ip'][0] : headers['x-real-ip'];
+  return (realIp || 'unknown').trim().slice(0, 64) || 'unknown';
+}
+
+function checkRateLimit(key: string): { allowed: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  if (rateBuckets.size > 2000) {
+    for (const [k, list] of rateBuckets) {
+      const kept = list.filter((t) => t > cutoff);
+      if (kept.length === 0) rateBuckets.delete(k);
+      else rateBuckets.set(k, kept);
+    }
+  }
+  const active = (rateBuckets.get(key) || []).filter((t) => t > cutoff);
+  if (active.length >= RATE_LIMIT_MAX) {
+    rateBuckets.set(key, active);
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil(((active[0] ?? now) + RATE_LIMIT_WINDOW_MS - now) / 1000)),
+    };
+  }
+  active.push(now);
+  rateBuckets.set(key, active);
+  return { allowed: true, retryAfterSeconds: 0 };
+}
 
 interface FirebaseRuntimeConfig {
   apiKey: string;
@@ -127,10 +166,6 @@ async function verifyAuthorizedToken(authHeader: string | undefined): Promise<Au
       return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
     }
 
-    if (authDocRes.status === 404 && normalizedEmail === BOOTSTRAP_ADMIN_EMAIL) {
-      return { ok: true, uid: u.localId, email: normalizedEmail };
-    }
-
     return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
   } catch {
     return { ok: false, status: 403, error: UNAUTHORIZED_EMAIL_MESSAGE };
@@ -138,8 +173,19 @@ async function verifyAuthorizedToken(authHeader: string | undefined): Promise<Au
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  res.setHeader?.('Cache-Control', 'private, no-store');
+  res.setHeader?.('X-Content-Type-Options', 'nosniff');
+  res.setHeader?.('X-Robots-Tag', 'noindex, nofollow');
+
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const limit = checkRateLimit(`cld:${getClientIp(req.headers)}`);
+  if (!limit.allowed) {
+    res.setHeader?.('Retry-After', String(limit.retryAfterSeconds));
+    res.status(429).json({ error: 'Muitas solicitações. Tente novamente em instantes.' });
     return;
   }
 

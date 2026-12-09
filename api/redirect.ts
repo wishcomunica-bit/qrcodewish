@@ -42,6 +42,44 @@ interface PublicRedirectRecord {
 
 const FIRESTORE_REST_ORIGIN = 'https://firestore.googleapis.com/v1';
 const SLUG_REGEX = /^[a-zA-Z0-9]{5,32}$/;
+const RATE_LIMIT_MAX = 180;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const redirectBuckets = new Map<string, number[]>();
+
+function getClientIp(headers: Record<string, string | string[] | undefined>): string {
+  const xff = Array.isArray(headers['x-forwarded-for'])
+    ? headers['x-forwarded-for'][0]
+    : headers['x-forwarded-for'];
+  if (xff) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first.slice(0, 64);
+  }
+  const realIp = Array.isArray(headers['x-real-ip']) ? headers['x-real-ip'][0] : headers['x-real-ip'];
+  return (realIp || 'unknown').trim().slice(0, 64) || 'unknown';
+}
+
+function checkRedirectRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  if (redirectBuckets.size > 4000) {
+    for (const [k, list] of redirectBuckets) {
+      const kept = list.filter((t) => t > cutoff);
+      if (kept.length === 0) redirectBuckets.delete(k);
+      else redirectBuckets.set(k, kept);
+    }
+  }
+  const active = (redirectBuckets.get(ip) || []).filter((t) => t > cutoff);
+  if (active.length >= RATE_LIMIT_MAX) {
+    redirectBuckets.set(ip, active);
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil(((active[0] ?? now) + RATE_LIMIT_WINDOW_MS - now) / 1000)),
+    };
+  }
+  active.push(now);
+  redirectBuckets.set(ip, active);
+  return { allowed: true, retryAfterSeconds: 0 };
+}
 
 function stripQuotes(raw: string | undefined): string {
   const trimmed = String(raw || '').trim();
@@ -318,10 +356,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   res.setHeader('Expires', '0');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
 
   if (method !== 'GET' && method !== 'HEAD') {
     res.setHeader('Allow', 'GET, HEAD');
     sendPlain(res, 405, '405 Method Not Allowed', false);
+    return;
+  }
+
+  const limit = checkRedirectRateLimit(getClientIp(req.headers));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+    sendPlain(res, 429, '429 Too Many Requests', isHead);
     return;
   }
 
@@ -334,9 +380,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const config = getFirestoreConfig();
 
   try {
-    const started = performance.now();
     const record = await fetchPublicRedirect(config, slug);
-    res.setHeader('Server-Timing', `firestore;dur=${(performance.now() - started).toFixed(1)}`);
 
     if (!record || record.status !== 'active') {
       sendPlain(res, 404, '404 Not Found', isHead);

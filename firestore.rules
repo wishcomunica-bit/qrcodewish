@@ -31,10 +31,9 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/authorizedUsers/$(normalizedAuthEmail()));
     }
     function isAuthorizedUser() {
-      return isVerifiedUser() && (
-        (hasExplicitAuthDoc() && get(/databases/$(database)/documents/authorizedUsers/$(normalizedAuthEmail())).data.active == true) ||
-        (normalizedAuthEmail() == 'jacksonkennedyedit@gmail.com' && !hasExplicitAuthDoc())
-      );
+      return isVerifiedUser()
+        && hasExplicitAuthDoc()
+        && get(/databases/$(database)/documents/authorizedUsers/$(normalizedAuthEmail())).data.active == true;
     }
     function isOwner(userId) {
       return isAuthorizedUser() && request.auth.uid == userId;
@@ -130,13 +129,13 @@ service cloud.firestore {
     }
 
     function isValidPublicRedirect(data, slug) {
-      return data.keys().hasAll(['slug', 'qrId', 'ownerId', 'productName', 'targetUrl', 'status', 'updatedAt'])
+      return data.keys().hasAll(['slug', 'qrId', 'ownerId', 'targetUrl', 'status', 'updatedAt'])
         && data.keys().hasOnly(['slug', 'qrId', 'ownerId', 'productName', 'targetUrl', 'status', 'scanExperience', 'updatedAt'])
         && data.slug == slug
         && isValidSlug(data.slug)
         && isValidId(data.qrId)
         && isValidId(data.ownerId)
-        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 140))
         && isSafeTargetUrl(data.targetUrl)
         && (data.status == 'active' || data.status == 'disabled' || data.status == 'archived')
         && (!('scanExperience' in data) || isValidScanExperience(data.scanExperience))
@@ -353,7 +352,10 @@ service cloud.firestore {
         && incoming().slug == existing().slug
         && incoming().diff(existing()).affectedKeys().hasOnly(['totalScans', 'lastScannedAt'])
         && incoming().totalScans == existing().totalScans + 1
-        && incoming().lastScannedAt == request.time;
+        && incoming().lastScannedAt == request.time
+        && request.time > existing().lastScannedAt
+        && exists(/databases/$(database)/documents/publicRedirects/$(slug))
+        && get(/databases/$(database)/documents/publicRedirects/$(slug)).data.status == 'active';
       allow delete: if false;
     }
 
@@ -396,14 +398,16 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // === 8. Scan Events (Non-PII analytics; public create validated against publicRedirects) ===
+    // === 8. Scan Events (Non-PII analytics; public create strictly validated against active publicRedirects) ===
     match /scanEvents/{eventId} {
       allow get: if isValidId(eventId) && isAuthorizedUser() && existing().ownerId == request.auth.uid;
       allow list: if isAuthorizedUser() && existing().ownerId == request.auth.uid;
       allow create: if isValidId(eventId)
+        && eventId.matches('^scan_[a-f0-9]{20}$')
         && isValidScanEvent(incoming(), eventId)
         && incoming().scannedAt == request.time
         && exists(/databases/$(database)/documents/publicRedirects/$(incoming().slug))
+        && get(/databases/$(database)/documents/publicRedirects/$(incoming().slug)).data.status == 'active'
         && get(/databases/$(database)/documents/publicRedirects/$(incoming().slug)).data.ownerId == incoming().ownerId
         && get(/databases/$(database)/documents/publicRedirects/$(incoming().slug)).data.qrId == incoming().qrId;
       allow update, delete: if false;

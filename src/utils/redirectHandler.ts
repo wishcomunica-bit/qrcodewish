@@ -117,6 +117,7 @@ export function applyStrictNoCacheHeaders(res: MinimalHttpResponse): void {
   res.setHeader('Expires', '0');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
 }
 
 function sendPlainError(res: MinimalHttpResponse, statusCode: number, text: string, isHead: boolean): void {
@@ -167,10 +168,7 @@ export async function executeDirectQrRedirect(
   }
 
   try {
-    const lookupStarted = performance.now();
     const record = await deps.lookupRedirect(slug);
-    const lookupDurationMs = (performance.now() - lookupStarted).toFixed(1);
-    res.setHeader('Server-Timing', `firestore;dur=${lookupDurationMs}`);
 
     const decision = resolveDirectQrRedirect(record);
 

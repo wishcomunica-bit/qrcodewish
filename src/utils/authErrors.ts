@@ -132,44 +132,26 @@ export function clearAuthRedirectPending(storage?: StorageLike | null): void {
  * without preserving the session (common when browsers block third-party storage/cookies
  * between the app domain and *.firebaseapp.com).
  */
-export function buildEmptyRedirectReturnMessage(hostname?: string, authDomain?: string): string {
-  const hostPart = hostname ? ` (${hostname})` : '';
-  const authPart = authDomain ? ` e "${authDomain}"` : '';
-  return `O retorno do login com Google não manteve a sessão no navegador${hostPart}. Isso costuma ocorrer quando cookies de terceiros estão bloqueados entre este domínio${authPart}. Tente usar a opção "Entrar com janela popup" abaixo ou habilite cookies para este site.`;
-}
-
-function formatDiagnosticSuffix(code: string, ctx: AuthErrorContext): string {
-  const parts: string[] = [code];
-  if (ctx.projectId) parts.push(`projeto: ${ctx.projectId}`);
-  if (ctx.hostname) parts.push(`domínio: ${ctx.hostname}`);
-  return `[${parts.join(' | ')}]`;
+export function buildEmptyRedirectReturnMessage(): string {
+  return 'O retorno do login com Google não manteve a sessão no navegador. Habilite cookies para este site e tente novamente.';
 }
 
 /**
- * Translates Firebase Authentication error codes into specific, transparent Portuguese messages
- * without hiding the real underlying error code or configuration context.
+ * Translates Firebase Authentication error codes into clear Portuguese messages
+ * without exposing internal project IDs, domains, or backend topology.
  */
 export function resolveFirebaseAuthError(
   err: unknown,
   context: AuthErrorContext = {}
 ): AuthErrorResolution {
-  const hostname =
-    context.hostname !== undefined
-      ? context.hostname
-      : typeof window !== 'undefined'
-        ? window.location.hostname
-        : '';
   const inIframe = context.inIframe !== undefined ? context.inIframe : isEmbeddedInIframe();
-  const projectId = context.projectId || '';
-  const authDomain = context.authDomain || '';
   const code = extractFirebaseAuthErrorCode(err);
   const rawMessage = err instanceof Error ? err.message : String(err || '');
-  const suffix = formatDiagnosticSuffix(code, { hostname, projectId, authDomain, inIframe });
 
   if (code.includes('requests-from-referer') || /requests-from-referer/i.test(rawMessage)) {
     return {
       code,
-      message: `A chave de API do Firebase está bloqueada por restrição de domínio (HTTP referer) no Google Cloud Console. Libere "${hostname || 'este domínio'}" nas credenciais da chave de API. ${suffix}`,
+      message: 'Este domínio não está liberado para autenticação no momento. Contate o administrador.',
       canTryPopupFallback: false,
       canTryRedirectFallback: false,
     };
@@ -179,7 +161,7 @@ export function resolveFirebaseAuthError(
     case 'auth/popup-closed-by-user':
       return {
         code,
-        message: `Login cancelado: a janela do Google foi fechada antes da conclusão. Tente novamente. ${suffix}`,
+        message: 'Login cancelado: a janela do Google foi fechada antes da conclusão. Tente novamente.',
         canTryPopupFallback: false,
         canTryRedirectFallback: !inIframe,
       };
@@ -187,7 +169,7 @@ export function resolveFirebaseAuthError(
     case 'auth/cancelled-popup-request':
       return {
         code,
-        message: `Já existe uma autenticação em andamento. Aguarde a conclusão ou feche a outra janela antes de tentar novamente. ${suffix}`,
+        message: 'Já existe uma autenticação em andamento. Aguarde a conclusão ou feche a outra janela antes de tentar novamente.',
         canTryPopupFallback: false,
         canTryRedirectFallback: !inIframe,
       };
@@ -195,7 +177,7 @@ export function resolveFirebaseAuthError(
     case 'auth/popup-blocked':
       return {
         code,
-        message: `O navegador bloqueou a janela pop-up do Google. Permita pop-ups para este site e tente novamente. ${suffix}`,
+        message: 'O navegador bloqueou a janela pop-up do Google. Permita pop-ups para este site e tente novamente.',
         canTryPopupFallback: false,
         canTryRedirectFallback: false,
       };
@@ -204,8 +186,8 @@ export function resolveFirebaseAuthError(
       return {
         code,
         message: inIframe
-          ? `Este ambiente embarcado restringiu o método de login solicitado. Tente novamente ou abra o painel em uma nova aba. ${suffix}`
-          : `Este navegador não suportou o método atual de autenticação (verifique HTTPS e armazenamento local/cookies). ${suffix}`,
+          ? 'Este ambiente restringiu o método de login solicitado. Tente novamente ou abra o painel em uma nova aba.'
+          : 'Este navegador não suportou o método de autenticação atual. Verifique se cookies e pop-ups estão habilitados.',
         canTryPopupFallback: context.method === 'redirect',
         canTryRedirectFallback: !inIframe && context.method === 'popup',
       };
@@ -213,9 +195,7 @@ export function resolveFirebaseAuthError(
     case 'auth/unauthorized-domain':
       return {
         code,
-        message: hostname
-          ? `Domínio "${hostname}" não autorizado no Firebase Auth${projectId ? ` (projeto ativo: "${projectId}"${authDomain ? `, authDomain: "${authDomain}"` : ''})` : ''}. Confirme que "${hostname}" está em Firebase Console → Authentication → Settings → Authorized domains nesse mesmo projeto. ${suffix}`
-          : `Este domínio não está autorizado no Firebase Auth (Authentication → Settings → Authorized domains). ${suffix}`,
+        message: 'Este domínio ainda não está autorizado para autenticação. Contate o administrador.',
         canTryPopupFallback: false,
         canTryRedirectFallback: false,
       };
@@ -223,7 +203,7 @@ export function resolveFirebaseAuthError(
     case 'auth/operation-not-allowed':
       return {
         code,
-        message: `O provedor Google não está ativado no Firebase Authentication${projectId ? ` (projeto "${projectId}")` : ''}. Ative em Firebase Console → Authentication → Sign-in method → Google e salve com um e-mail de suporte. ${suffix}`,
+        message: 'O login com Google não está habilitado no momento. Contate o administrador.',
         canTryPopupFallback: false,
         canTryRedirectFallback: false,
       };
@@ -233,7 +213,7 @@ export function resolveFirebaseAuthError(
     case 'auth/configuration-not-found':
       return {
         code,
-        message: `Configuração inválida do Firebase Authentication${projectId ? ` para o projeto "${projectId}"` : ''}. Verifique a API Key e confirme se o Authentication está inicializado no console. ${suffix}`,
+        message: 'Serviço de autenticação indisponível no momento. Contate o administrador.',
         canTryPopupFallback: false,
         canTryRedirectFallback: false,
       };
@@ -241,7 +221,7 @@ export function resolveFirebaseAuthError(
     case 'auth/network-request-failed':
       return {
         code,
-        message: `Falha de rede ao comunicar com o Google/Firebase. Verifique sua conexão ou desative bloqueadores de conteúdo/extensões para este site. ${suffix}`,
+        message: 'Falha de rede ao comunicar com o serviço de autenticação. Verifique sua conexão e tente novamente.',
         canTryPopupFallback: context.method === 'redirect',
         canTryRedirectFallback: !inIframe && context.method === 'popup',
       };
@@ -250,7 +230,7 @@ export function resolveFirebaseAuthError(
     case 'auth/missing-initial-state':
       return {
         code,
-        message: `O navegador bloqueou o armazenamento local ou cookies necessários para concluir o redirecionamento do Google. Habilite cookies para este site ou tente entrar por janela popup. ${suffix}`,
+        message: 'O navegador bloqueou o armazenamento ou cookies necessários para concluir o login. Habilite cookies para este site e tente novamente.',
         canTryPopupFallback: true,
         canTryRedirectFallback: false,
       };
@@ -258,9 +238,7 @@ export function resolveFirebaseAuthError(
     case 'auth/internal-error':
       return {
         code,
-        message: inIframe
-          ? `Erro interno de autenticação no navegador (${code}). Permita cookies de terceiros/popups ou abra o aplicativo diretamente em uma nova aba. ${suffix}`
-          : `Erro interno do Firebase Auth ao concluir o login. Verifique cookies de terceiros, o authDomain ("${authDomain || 'não informado'}") e tente a alternativa abaixo. ${suffix}`,
+        message: 'Erro interno ao concluir o login com Google. Verifique se cookies e pop-ups estão habilitados e tente novamente.',
         canTryPopupFallback: !inIframe && context.method !== 'popup',
         canTryRedirectFallback: !inIframe && context.method === 'popup',
       };
@@ -268,7 +246,7 @@ export function resolveFirebaseAuthError(
     case 'auth/user-disabled':
       return {
         code,
-        message: `Esta conta Google foi desativada no Firebase Authentication. Contate o administrador do projeto. ${suffix}`,
+        message: 'Esta conta foi desativada. Contate o administrador.',
         canTryPopupFallback: false,
         canTryRedirectFallback: false,
       };
@@ -276,31 +254,24 @@ export function resolveFirebaseAuthError(
     case 'auth/account-exists-with-different-credential':
       return {
         code,
-        message: `Já existe uma conta cadastrada com este e-mail usando outro método de autenticação no Firebase. ${suffix}`,
+        message: 'Já existe uma conta cadastrada com este e-mail usando outro método de autenticação.',
         canTryPopupFallback: false,
         canTryRedirectFallback: false,
       };
 
-    default: {
-      const cleanedDetail = rawMessage
-        .replace(/^Firebase:\s*/i, '')
-        .trim()
-        .slice(0, 180);
+    default:
       return {
         code,
-        message: cleanedDetail
-          ? `Falha na autenticação com Google: ${cleanedDetail} ${suffix}`
-          : `Não foi possível concluir o login com Google. ${suffix}`,
+        message: 'Não foi possível concluir o login com Google. Tente novamente em instantes.',
         canTryPopupFallback: !inIframe && context.method === 'redirect',
         canTryRedirectFallback: !inIframe && context.method === 'popup',
       };
-    }
   }
 }
 
 /**
- * Translates post-authentication profile loading errors from Firestore into a clear message
- * without masking the real underlying cause.
+ * Translates post-authentication profile loading errors into clean, user-friendly Portuguese messages
+ * without exposing internal database paths or raw stack details.
  */
 export function resolveProfileLoadError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
@@ -316,13 +287,10 @@ export function resolveProfileLoadError(err: unknown): string {
 
   const lower = innerError.toLowerCase();
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'Login Google concluído, mas o Firestore negou acesso ao perfil do usuário (permission-denied). Verifique se as regras do Firestore estão publicadas e se sua conta possui e-mail verificado.';
-  }
-  if (lower.includes('not-found') || lower.includes('database') && lower.includes('does not exist')) {
-    return `Login Google concluído, mas o banco Firestore configurado não foi encontrado (${innerError.slice(0, 140)}).`;
+    return 'Acesso negado ao carregar os dados da conta. Verifique se seu e-mail está autorizado pelo administrador.';
   }
   if (lower.includes('offline') || lower.includes('unavailable')) {
-    return 'Login Google concluído, mas não foi possível conectar ao Firestore no momento (cliente offline ou serviço indisponível). Tente novamente.';
+    return 'Não foi possível conectar ao servidor no momento. Verifique sua conexão e tente novamente.';
   }
-  return `Login Google concluído, mas ocorreu um erro ao carregar seu perfil no Firestore: ${innerError.slice(0, 180)}`;
+  return 'Não foi possível carregar os dados da sua conta no momento. Tente novamente em instantes.';
 }

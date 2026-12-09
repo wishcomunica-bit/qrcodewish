@@ -102,3 +102,29 @@ test('Scan experience validator enforces strict bounds, mode enum, and backward 
   assert.ok(rules.includes("(!('scanExperience' in data) || isValidScanExperience(data.scanExperience))"));
   assert.ok(rules.includes("affectedKeys().hasOnly(['scanExperience', 'updatedAt'])"));
 });
+
+test('Rules contain zero hardcoded email addresses and enforce strict allowlist-only access', () => {
+  assert.doesNotMatch(rules, /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+  assert.match(
+    rules,
+    /function isAuthorizedUser\(\)\s*\{\s*return isVerifiedUser\(\)\s*&& hasExplicitAuthDoc\(\)\s*&& get\(\/databases\/\$\(database\)\/documents\/authorizedUsers\/\$\(normalizedAuthEmail\(\)\)\)\.data\.active == true;\s*\}/
+  );
+});
+
+test('Public redirect omits mandatory productName and analytics writes require active status + strict eventId format', () => {
+  assert.ok(
+    rules.includes("data.keys().hasAll(['slug', 'qrId', 'ownerId', 'targetUrl', 'status', 'updatedAt'])"),
+    'publicRedirects must not require productName'
+  );
+  assert.ok(
+    rules.includes("(!('productName' in data) || (data.productName is string && data.productName.size() <= 140))"),
+    'publicRedirects must keep productName optional for backward compatibility'
+  );
+  assert.ok(rules.includes('request.time > existing().lastScannedAt'));
+  assert.ok(rules.includes("get(/databases/$(database)/documents/publicRedirects/$(slug)).data.status == 'active'"));
+  assert.ok(rules.includes("eventId.matches('^scan_[a-f0-9]{20}$')"));
+  assert.ok(
+    rules.includes("get(/databases/$(database)/documents/publicRedirects/$(incoming().slug)).data.status == 'active'")
+  );
+});
+

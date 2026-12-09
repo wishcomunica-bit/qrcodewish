@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   UNAUTHORIZED_EMAIL_MESSAGE,
   evaluateEmailAuthorization,
   isPermissionDeniedError,
@@ -30,17 +29,18 @@ test('1. Authorized verified email in Firebase allowlist is granted access', () 
   assert.equal(decision.message, null);
 });
 
-test('1b. Bootstrap admin email is allowed when no explicit document exists yet, and blocked if explicitly deactivated', () => {
-  const allowed = evaluateEmailAuthorization({
-    email: BOOTSTRAP_ADMIN_EMAIL.toUpperCase(),
+test('1b. Zero hardcoded bypass: missing allowlist document is strictly denied even for owner emails', () => {
+  const missing = evaluateEmailAuthorization({
+    email: 'admin@empresa.com',
     emailVerified: true,
     docExists: false,
   });
-  assert.equal(allowed.authorized, true);
-  assert.equal(allowed.reason, 'bootstrap_admin');
+  assert.equal(missing.authorized, false);
+  assert.equal(missing.reason, 'not_in_allowlist');
+  assert.equal(missing.message, UNAUTHORIZED_EMAIL_MESSAGE);
 
   const revoked = evaluateEmailAuthorization({
-    email: BOOTSTRAP_ADMIN_EMAIL,
+    email: 'admin@empresa.com',
     emailVerified: true,
     docExists: true,
     docActive: false,

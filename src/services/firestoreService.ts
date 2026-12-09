@@ -288,12 +288,11 @@ export async function createDynamicQrCode(input: CreateQrInput): Promise<{ id: s
     createdAt: now,
   });
 
-  // 2. Public minimal direct-redirect document (no admin PII, direct HTTP 307 only)
+  // 2. Public minimal direct-redirect document (no admin PII or internal product names)
   batch.set(doc(db, 'publicRedirects', slug), {
     slug,
     qrId,
     ownerId: input.ownerId,
-    productName: name,
     targetUrl: urlCheck.normalized,
     status: 'active',
     updatedAt: now,
@@ -433,7 +432,6 @@ export async function updateQrMetadata(
       updatedAt: now,
     });
     batch.update(doc(db, 'publicRedirects', qr.slug), {
-      productName: name,
       targetUrl: qr.status === 'active' ? normalizedUrl : '',
       updatedAt: now,
     });
@@ -454,10 +452,6 @@ export async function updateQrMetadata(
       internalCode: fields.internalCode.trim().slice(0, 64),
       category: fields.category.trim().slice(0, 80),
       description: fields.description.trim().slice(0, 500),
-      updatedAt: now,
-    });
-    batch.update(doc(db, 'publicRedirects', qr.slug), {
-      productName: name,
       updatedAt: now,
     });
   }

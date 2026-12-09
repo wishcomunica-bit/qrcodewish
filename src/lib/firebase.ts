@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  browserLocalPersistence,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
   setPersistence,
@@ -34,12 +34,13 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 let authPersistencePromise: Promise<void> | null = null;
 
 /**
- * Ensures Firebase Auth persists the session across redirect roundtrips and page reloads.
+ * Ensures Firebase Auth persists the session strictly within the active browser tab/window
+ * so credentials expire automatically when the browser is closed.
  */
 export function ensureAuthPersistence(): Promise<void> {
   if (!authPersistencePromise) {
-    authPersistencePromise = setPersistence(auth, browserLocalPersistence).catch((err) => {
-      console.warn('Não foi possível definir browserLocalPersistence no Firebase Auth:', err);
+    authPersistencePromise = setPersistence(auth, browserSessionPersistence).catch(() => {
+      // Fall back to default SDK persistence if sessionStorage is restricted
     });
   }
   return authPersistencePromise;
@@ -64,17 +65,6 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
 }
 
 export function handleFirestoreError(
@@ -82,24 +72,13 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const message = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+    error: message,
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.error('Firestore operation error:', operationType);
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -117,4 +96,3 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
-void testFirestoreConnection();

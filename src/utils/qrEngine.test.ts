@@ -355,3 +355,29 @@ test('Base URL analyzer distinguishes custom domains, official Vercel domains, a
   assert.equal(local.hostKind, 'local');
   assert.equal(local.isTemporaryPlatformHost, true);
 });
+
+test('SVG logo embedding escapes XML special characters and rejects unsafe URI schemes', () => {
+  const withQueryLogo = buildQrSvg(
+    TEST_PERMANENT_URL,
+    {
+      ...DEFAULT_QR_APPEARANCE,
+      logoUrl: 'https://res.cloudinary.com/demo/image/upload/logo.png?a=1&b="x\'<y>',
+    },
+    { widthMm: 50, heightMm: 50 }
+  );
+  assert.ok(withQueryLogo.includes('<image'));
+  assert.ok(withQueryLogo.includes('&amp;b=&quot;x&apos;&lt;y&gt;'));
+  assert.ok(!withQueryLogo.includes('<y>'));
+
+  const withUnsafeLogo = buildQrSvg(
+    TEST_PERMANENT_URL,
+    {
+      ...DEFAULT_QR_APPEARANCE,
+      logoUrl: 'javascript:alert(1)',
+    },
+    { widthMm: 50, heightMm: 50 }
+  );
+  assert.ok(!withUnsafeLogo.includes('<image'));
+  assert.ok(!withUnsafeLogo.includes('javascript:'));
+});
+

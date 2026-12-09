@@ -4,13 +4,10 @@ export const UNAUTHORIZED_EMAIL_MESSAGE =
 export const AUTH_VERIFICATION_NETWORK_ERROR_MESSAGE =
   'Não foi possível verificar a autorização da sua conta no Firebase neste momento. Verifique sua conexão e tente novamente.';
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'jacksonkennedyedit@gmail.com';
-
 const EMAIL_DOC_ID_REGEX = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 
 export type AuthorizationReason =
   | 'allowlist_active'
-  | 'bootstrap_admin'
   | 'missing_email'
   | 'unverified_email'
   | 'invalid_email'
@@ -37,17 +34,15 @@ export function isValidNormalizedEmail(email: string): boolean {
 /**
  * Pure authorization evaluator mirroring `firestore.rules` `isAuthorizedUser()`.
  * Always fail-closed: only verified emails explicitly active in `authorizedUsers/{email}`
- * (or the bootstrap admin when no explicit document exists yet) are granted access.
+ * are granted access.
  */
 export function evaluateEmailAuthorization(params: {
   email?: string | null;
   emailVerified?: boolean;
   docExists: boolean;
   docActive?: unknown;
-  bootstrapAdminEmail?: string;
 }): AuthorizationDecision {
   const normalized = normalizeAuthEmail(params.email);
-  const bootstrapEmail = normalizeAuthEmail(params.bootstrapAdminEmail ?? BOOTSTRAP_ADMIN_EMAIL);
 
   if (!normalized) {
     return {
@@ -90,15 +85,6 @@ export function evaluateEmailAuthorization(params: {
       email: normalized,
       reason: 'inactive_allowlist',
       message: UNAUTHORIZED_EMAIL_MESSAGE,
-    };
-  }
-
-  if (bootstrapEmail && normalized === bootstrapEmail) {
-    return {
-      authorized: true,
-      email: normalized,
-      reason: 'bootstrap_admin',
-      message: null,
     };
   }
 

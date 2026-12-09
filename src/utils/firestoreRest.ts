@@ -259,7 +259,6 @@ export async function verifyAuthorizedBearerToken(
   authHeader: string | undefined,
   options: {
     fetchImpl?: typeof fetch;
-    bootstrapAdminEmail?: string;
     timeoutMs?: number;
   } = {}
 ): Promise<BearerAuthResult> {
@@ -302,9 +301,6 @@ export async function verifyAuthorizedBearerToken(
     }
 
     const normalizedEmail = fbUser.email.trim().toLowerCase();
-    const bootstrapEmail = (options.bootstrapAdminEmail ?? 'jacksonkennedyedit@gmail.com')
-      .trim()
-      .toLowerCase();
 
     const dbPath = buildDatabasePath(config);
     const rawDocUrl = `${FIRESTORE_REST_ORIGIN}/${dbPath}/documents/authorizedUsers/${encodeURIComponent(normalizedEmail)}`;
@@ -330,10 +326,6 @@ export async function verifyAuthorizedBearerToken(
         error:
           'Este endereço de e-mail não possui autorização para acessar a plataforma. Entre em contato com o administrador.',
       };
-    }
-
-    if (authDocRes.status === 404 && bootstrapEmail && normalizedEmail === bootstrapEmail) {
-      return { ok: true, user: { uid: fbUser.localId, email: normalizedEmail } };
     }
 
     return {

@@ -310,8 +310,9 @@ export function buildQrSvg(
   parts.push(`<path id="qr-modules" d="${rectPaths.join('')}" fill="${fgColor}" />`);
 
   // 3. Optional centered logo (embedded vector/image inside protected clear zone)
-  const logoHref = options?.logoDataUri || appearance.logoUrl;
-  if (clearZone.active && logoHref) {
+  const logoHref = (options?.logoDataUri || appearance.logoUrl || '').trim();
+  const isSafeLogoHref = /^(https?:\/\/|data:image\/)/i.test(logoHref);
+  if (clearZone.active && logoHref && isSafeLogoHref) {
     const lx = geom.marginOffset + clearZone.logoStart;
     const ly = geom.marginOffset + clearZone.logoStart;
     const ls = clearZone.logoSize;
@@ -321,7 +322,12 @@ export function buildQrSvg(
         `<rect x="${fmtNum(lx - pad)}" y="${fmtNum(ly - pad)}" width="${fmtNum(ls + pad * 2)}" height="${fmtNum(ls + pad * 2)}" rx="0.5" fill="${bgColor}" />`
       );
     }
-    const safeHref = logoHref.replace(/"/g, '&quot;');
+    const safeHref = logoHref
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
     parts.push(
       `<image x="${fmtNum(lx)}" y="${fmtNum(ly)}" width="${fmtNum(ls)}" height="${fmtNum(ls)}" href="${safeHref}" preserveAspectRatio="xMidYMid meet" />`
     );

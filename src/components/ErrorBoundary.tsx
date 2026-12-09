@@ -19,25 +19,27 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     };
   }
 
-  componentDidCatch(error: Error) {
-    console.error('ErrorBoundary caught error:', error);
+  componentDidCatch() {
+    console.error('Erro inesperado capturado pela interface.');
   }
 
   render() {
     if (this.state.hasError) {
-      let friendlyMsg = this.state.message;
+      let friendlyMsg = 'Ocorreu um erro inesperado ao carregar a plataforma. Recarregue a página e tente novamente.';
       try {
-        const parsed = JSON.parse(this.state.message) as { error?: string; path?: string; operationType?: string };
+        const parsed = JSON.parse(this.state.message) as { error?: string };
         if (parsed?.error) {
-          if (parsed.error.toLowerCase().includes('quota exceeded')) {
+          const lower = parsed.error.toLowerCase();
+          if (lower.includes('quota exceeded')) {
             friendlyMsg =
-              'Limite diário de leituras do Firestore atingido. A cota é redefinida automaticamente no próximo dia.';
-          } else {
-            friendlyMsg = `Erro de acesso ao banco de dados (${parsed.operationType || 'operação'} em ${parsed.path || 'Firestore'}): ${parsed.error}`;
+              'Limite diário de acessos atingido. A cota é redefinida automaticamente no próximo dia.';
+          } else if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+            friendlyMsg =
+              'Você não possui permissão para realizar esta operação. Faça login novamente com uma conta autorizada.';
           }
         }
       } catch {
-        // Keep raw message
+        // Keep clean generic message
       }
 
       return (

@@ -204,7 +204,8 @@ test('End-to-end curl verification: single-hop 307, non-blocking async analytics
     assert.match(activeGet.stdout, /^HTTP\/1\.1 307 Temporary Redirect/m);
     assert.match(activeGet.stdout, new RegExp(`^Location: ${finalUrlA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?$`, 'mi'));
     assert.match(activeGet.stdout, /^Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate\r?$/mi);
-    assert.match(activeGet.stdout, /^Server-Timing: firestore;dur=/mi);
+    assert.match(activeGet.stdout, /^X-Robots-Tag: noindex, nofollow\r?$/mi);
+    assert.doesNotMatch(activeGet.stdout, /^Server-Timing:/mi);
     assert.ok(
       elapsedMs < 250,
       `HTTP 307 must flush immediately without waiting for 300ms background analytics (took ${elapsedMs.toFixed(1)}ms)`
@@ -289,45 +290,80 @@ test('Global dynamic redirect across 3+ QR codes, official clique-aqui-agora.ver
     'https://qr.minhamarca.com.br'
   );
 
-  // 1. Verify /api/config/public returns https://clique-aqui-agora.vercel.app even if legacy VERCEL_PROJECT_PRODUCTION_URL is set
+  // 1. Verify /api/config/public rejects unauthenticated requests (401) and returns official domain for authorized users (200)
   const prevVercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL;
   const prevPublicBase = process.env.PUBLIC_QR_BASE_URL;
   process.env.VERCEL_PROJECT_PRODUCTION_URL = 'qrcodewish.vercel.app';
   delete process.env.PUBLIC_QR_BASE_URL;
 
-  let configStatus = 0;
-  let configBody: Record<string, unknown> = {};
-  try {
-    vercelPublicConfigHandler(
-      { headers: { host: 'clique-aqui-agora.vercel.app', 'x-forwarded-proto': 'https' } },
+  async function invokePublicConfig(authHeader?: string) {
+    let status = 0;
+    const headers: Record<string, string> = {};
+    let body: Record<string, unknown> = {};
+    const resObj = {
+      status: (c: number) => {
+        status = c;
+        return resObj;
+      },
+      setHeader: (name: string, value: string) => {
+        headers[name.toLowerCase()] = value;
+      },
+      json: (b: unknown) => {
+        body = b as Record<string, unknown>;
+      },
+    };
+    await vercelPublicConfigHandler(
       {
-        status: (c: number) => {
-          configStatus = c;
-          return {
-            status: () => { throw new Error('unexpected'); },
-            setHeader: () => {},
-            json: (b: unknown) => {
-              configBody = b as Record<string, unknown>;
-            },
-          };
+        method: 'GET',
+        headers: {
+          host: 'clique-aqui-agora.vercel.app',
+          'x-forwarded-proto': 'https',
+          ...(authHeader ? { authorization: authHeader } : {}),
         },
-        setHeader: () => {},
-        json: (b: unknown) => {
-          configBody = b as Record<string, unknown>;
-        },
-      }
+      },
+      resObj
     );
+    return { status, headers, body };
+  }
+
+  const originalFetchForConfig = globalThis.fetch;
+  try {
+    const unauthCfg = await invokePublicConfig();
+    assert.equal(unauthCfg.status, 401);
+    assert.equal(unauthCfg.headers['cache-control'], 'private, no-store');
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('accounts:lookup')) {
+        return new Response(
+          JSON.stringify({
+            users: [{ localId: 'uid_ok', email: 'autorizado@empresa.com', emailVerified: true }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/documents/authorizedUsers/autorizado%40empresa.com')) {
+        return new Response(
+          JSON.stringify({ fields: { active: { booleanValue: true } } }),
+          { status: 200 }
+        );
+      }
+      return new Response('not mocked', { status: 404 });
+    }) as typeof fetch;
+
+    const authCfg = await invokePublicConfig('Bearer valid-authorized-token');
+    assert.equal(authCfg.status, 200);
+    assert.equal(authCfg.headers['cache-control'], 'private, no-store');
+    assert.equal(authCfg.body.firebaseProjectId, 'qrcode-15add');
+    assert.equal(authCfg.body.firestoreDatabaseId, '(default)');
+    assert.equal(authCfg.body.publicQrBaseUrl, 'https://clique-aqui-agora.vercel.app');
   } finally {
+    globalThis.fetch = originalFetchForConfig;
     if (prevVercelProd === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
     else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevVercelProd;
     if (prevPublicBase === undefined) delete process.env.PUBLIC_QR_BASE_URL;
     else process.env.PUBLIC_QR_BASE_URL = prevPublicBase;
   }
-
-  assert.equal(configStatus, 200);
-  assert.equal(configBody.firebaseProjectId, 'qrcode-15add');
-  assert.equal(configBody.firestoreDatabaseId, '(default)');
-  assert.equal(configBody.publicQrBaseUrl, 'https://clique-aqui-agora.vercel.app');
 
   // 2. Mock Firestore REST responses for 3+ distinct QR codes (including legacy field names & schemeless URL)
   const firestoreDocs = new Map<

@@ -63,7 +63,7 @@ test('extractFirebaseAuthErrorCode reads FirebaseError code or parses error mess
   assert.equal(extractFirebaseAuthErrorCode(new Error('Unknown failure')), 'auth/unknown');
 });
 
-test('resolveFirebaseAuthError reports exact cause, projectId, and hostname without hiding errors', () => {
+test('resolveFirebaseAuthError returns clear Portuguese guidance without leaking internal project IDs or domains', () => {
   const unauth = resolveFirebaseAuthError(
     { code: 'auth/unauthorized-domain' },
     {
@@ -71,48 +71,47 @@ test('resolveFirebaseAuthError reports exact cause, projectId, and hostname with
       inIframe: false,
       projectId: 'qrcode-15add',
       authDomain: 'qrcode-15add.firebaseapp.com',
-      method: 'redirect',
+      method: 'popup',
     }
   );
   assert.equal(unauth.code, 'auth/unauthorized-domain');
-  assert.match(unauth.message, /qrcodewish\.vercel\.app/);
-  assert.match(unauth.message, /qrcode-15add/);
-  assert.match(unauth.message, /Authorized domains/);
+  assert.doesNotMatch(unauth.message, /qrcodewish\.vercel\.app/);
+  assert.doesNotMatch(unauth.message, /qrcode-15add/);
+  assert.match(unauth.message, /não está autorizado/i);
   assert.equal(unauth.canTryPopupFallback, false);
 
   const webStorage = resolveFirebaseAuthError(
     { code: 'auth/missing-initial-state' },
-    { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'redirect' }
+    { hostname: 'clique-aqui-agora.vercel.app', inIframe: false, method: 'redirect' }
   );
   assert.equal(webStorage.canTryPopupFallback, true);
-  assert.match(webStorage.message, /auth\/missing-initial-state/);
+  assert.match(webStorage.message, /cookies/i);
+  assert.doesNotMatch(webStorage.message, /auth\/missing-initial-state/);
 
   const popupBlocked = resolveFirebaseAuthError(
     { code: 'auth/popup-blocked' },
-    { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'popup' }
+    { hostname: 'clique-aqui-agora.vercel.app', inIframe: false, method: 'popup' }
   );
   assert.equal(popupBlocked.canTryRedirectFallback, false);
-  assert.match(popupBlocked.message, /auth\/popup-blocked/);
+  assert.match(popupBlocked.message, /pop-up/i);
 
   const refererBlocked = resolveFirebaseAuthError(
-    new Error('Firebase: Error (auth/requests-from-referer-https://qrcodewish.vercel.app-are-blocked).'),
-    { hostname: 'qrcodewish.vercel.app', inIframe: false, method: 'redirect' }
+    new Error('Firebase: Error (auth/requests-from-referer-https://clique-aqui-agora.vercel.app-are-blocked).'),
+    { hostname: 'clique-aqui-agora.vercel.app', inIframe: false, method: 'popup' }
   );
-  assert.match(refererBlocked.message, /HTTP referer/);
+  assert.match(refererBlocked.message, /não está liberado/i);
+  assert.doesNotMatch(refererBlocked.message, /qrcode-15add/);
 });
 
-test('buildEmptyRedirectReturnMessage and resolveProfileLoadError return clear actionable messages', () => {
-  const emptyRedirectMsg = buildEmptyRedirectReturnMessage(
-    'qrcodewish.vercel.app',
-    'qrcode-15add.firebaseapp.com'
-  );
-  assert.match(emptyRedirectMsg, /qrcodewish\.vercel\.app/);
-  assert.match(emptyRedirectMsg, /janela popup/i);
+test('buildEmptyRedirectReturnMessage and resolveProfileLoadError return clean user-safe messages', () => {
+  const emptyRedirectMsg = buildEmptyRedirectReturnMessage();
+  assert.match(emptyRedirectMsg, /cookies/i);
 
   const permErr = resolveProfileLoadError(
     new Error(JSON.stringify({ error: 'FirebaseError: Missing or insufficient permissions.' }))
   );
-  assert.match(permErr, /permission-denied/);
+  assert.match(permErr, /Acesso negado/i);
+  assert.doesNotMatch(permErr, /Firestore/i);
 });
 
 test('firebase-applet-config.json is bound exclusively to qrcode-15add and (default)', async () => {
