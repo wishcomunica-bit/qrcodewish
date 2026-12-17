@@ -17,6 +17,7 @@ import type {
   ScanEventRecord,
 } from '../types';
 import { formatDateTimeBr, toDayKey } from '../utils/validation';
+import { getVercelQrDestination } from '../utils/vercelQrCatalog';
 
 interface DashboardPageProps {
   qrCodes: QrCodeRecord[];
@@ -51,7 +52,7 @@ export function DashboardPage({
     const totalCreated = visibleQrs.length;
     const active = visibleQrs.filter((q) => q.status === 'active').length;
     const disabled = visibleQrs.filter((q) => q.status === 'disabled').length;
-    const withoutTarget = visibleQrs.filter((q) => !q.targetUrl.trim()).length;
+    const withoutTarget = visibleQrs.filter((q) => !getVercelQrDestination(q.slug)).length;
 
     const totalScansFromCounters = qrCodes.reduce((sum, q) => sum + (q.scanCount || 0), 0);
     const totalScans = Math.max(totalScansFromCounters, scanEvents.length);
@@ -395,7 +396,7 @@ export function DashboardPage({
                     </p>
                     <p className="text-xs text-[#667085] dark:text-[#8E95A5] truncate">
                       <span className="font-mono">/q/{qr.slug}</span> ·{' '}
-                      {qr.targetUrl ? qr.targetUrl : 'Sem destino configurado'}
+                      {getVercelQrDestination(qr.slug) || 'Não cadastrado no vercel.json'}
                     </p>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-[#667085] dark:text-[#8E95A5] shrink-0">

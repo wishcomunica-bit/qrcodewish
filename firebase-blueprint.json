@@ -40,7 +40,7 @@
         "internalCode": { "type": "string", "maxLength": 64 },
         "category": { "type": "string", "maxLength": 80 },
         "description": { "type": "string", "maxLength": 500 },
-        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "slug": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "targetUrl": { "type": "string", "maxLength": 2048 },
         "status": { "type": "string", "enum": ["active", "disabled", "archived"] },
         "appearance": { "type": "object", "description": "QR visual configuration including model, optional moduleThickness (standard|reinforced|extra_reinforced), colors, margin, and logo settings." },
@@ -55,7 +55,7 @@
       "description": "Minimal public redirect document keyed by immutable permanent slug, without admin PII.",
       "type": "object",
       "properties": {
-        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "slug": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "productName": { "type": "string", "maxLength": 140 },
@@ -71,7 +71,7 @@
       "description": "Immutable tombstone guaranteeing generated QR slugs are never reused.",
       "type": "object",
       "properties": {
-        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "slug": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -82,7 +82,7 @@
       "description": "Efficient per-QR scan counter doc supporting atomic increment on public scan without leaking counts publicly.",
       "type": "object",
       "properties": {
-        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "slug": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "totalScans": { "type": "number" },
@@ -118,7 +118,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "slug": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "qrName": { "type": "string", "minLength": 1, "maxLength": 140 },
         "previousUrl": { "type": "string", "maxLength": 2048 },
         "newUrl": { "type": "string", "maxLength": 2048 },
@@ -134,7 +134,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "qrId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "slug": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
+        "slug": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9]+$" },
         "deviceCategory": { "type": "string", "enum": ["mobile", "tablet", "desktop", "unknown"] },
         "country": { "type": "string", "maxLength": 64 },
         "region": { "type": "string", "maxLength": 80 },

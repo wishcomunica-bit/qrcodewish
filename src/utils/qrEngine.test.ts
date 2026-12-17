@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import {
   analyzeQrBaseUrl,
-  findAvailableShortSlug,
   isAiStudioHost,
   validateTargetUrl,
-  generateRandomSlug,
   calculatePrintPixels,
   calculateContrastRatio,
   formatPermanentQrUrl,
@@ -14,7 +12,18 @@ import {
   sanitizeAppearance,
   parseDeviceCategory,
   getModuleThicknessSpec,
+  OFFICIAL_PUBLIC_QR_BASE_URL,
 } from './validation';
+import {
+  VERCEL_DESTINATION_NOTICE,
+  VERCEL_QR_CATALOG,
+  buildSequentialSlugCandidates,
+  buildVercelRedirectSnippet,
+  getAvailableVercelQrSlots,
+  getNextSequentialQrSlot,
+  getVercelQrDestination,
+  isSlugConfiguredInVercel,
+} from './vercelQrCatalog';
 import {
   buildQrMatrix,
   buildQrSvg,
@@ -61,27 +70,64 @@ test('Print DPI pixel calculation matches physical specification (5x5 cm @ 300 D
   assert.equal(res1200.widthPx, 2362);
 });
 
-test('Random slug generator produces short 5-char mixed-case slugs by default and auto-scales 5->6->7->8 on collision', async () => {
-  const slugs = new Set<string>();
-  for (let i = 0; i < 60; i++) {
-    const s = generateRandomSlug();
-    assert.match(s, /^[a-zA-Z0-9]{5}$/);
-    assert.ok(!/[0oO1lI]/.test(s), 'Slug alphabet must avoid visually ambiguous chars');
-    slugs.add(s);
-  }
-  assert.equal(slugs.size, 60);
+test('Vercel QR catalog uses sequential qr1..qr10 from vercel.json and overflows sequentially to qr11, qr12 with warning flag', () => {
+  assert.equal(VERCEL_QR_CATALOG.length, 10);
+  assert.equal(VERCEL_QR_CATALOG[0].slug, 'qr1');
+  assert.equal(VERCEL_QR_CATALOG[9].slug, 'qr10');
+  assert.equal(getVercelQrDestination('qr1'), 'https://exemplo.com/destino-1');
+  assert.equal(getVercelQrDestination('qr10'), 'https://exemplo.com/destino-10');
+  assert.equal(getVercelQrDestination('qr11'), null);
+  assert.equal(isSlugConfiguredInVercel('qr1'), true);
+  assert.equal(isSlugConfiguredInVercel('qr11'), false);
 
-  // Supports legacy 6-char and 8-char lengths
-  assert.match(generateRandomSlug(6), /^[a-zA-Z0-9]{6}$/);
-  assert.match(generateRandomSlug(8), /^[a-zA-Z0-9]{8}$/);
-
-  // Collision escalation: when all 5-char and 6-char candidates are taken, auto-scales to 7 chars
-  const escalated = await findAvailableShortSlug(
-    async (candidate) => candidate.length < 7,
-    generateRandomSlug,
-    3
+  // Exact URL for qr1
+  assert.equal(
+    formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'qr1'),
+    'https://clique-aqui-agora.vercel.app/q/qr1'
   );
-  assert.equal(escalated.length, 7);
+
+  // First available slot when empty is qr1
+  const first = getNextSequentialQrSlot([]);
+  assert.equal(first.slug, 'qr1');
+  assert.equal(first.inVercelJson, true);
+  assert.equal(first.destination, 'https://exemplo.com/destino-1');
+
+  // Skips used slots in order
+  const third = getNextSequentialQrSlot(['qr1', 'qr2']);
+  assert.equal(third.slug, 'qr3');
+  assert.equal(third.inVercelJson, true);
+  assert.equal(getAvailableVercelQrSlots(['qr1', 'qr2']).length, 8);
+
+  // Once qr1..qr10 are all used, allocates qr11 flagged as not yet in vercel.json
+  const allTen = Array.from({ length: 10 }, (_, i) => `qr${i + 1}`);
+  assert.equal(getAvailableVercelQrSlots(allTen).length, 0);
+  const eleventh = getNextSequentialQrSlot(allTen);
+  assert.equal(eleventh.slug, 'qr11');
+  assert.equal(eleventh.source, '/q/qr11');
+  assert.equal(eleventh.inVercelJson, false);
+
+  const twelfth = getNextSequentialQrSlot([...allTen, 'qr11']);
+  assert.equal(twelfth.slug, 'qr12');
+  assert.equal(twelfth.inVercelJson, false);
+
+  // Candidate builder stays strictly sequential (never random)
+  const candidates = buildSequentialSlugCandidates('qr11', allTen);
+  assert.equal(candidates[0], 'qr11');
+  assert.equal(candidates[1], 'qr12');
+  assert.equal(candidates[2], 'qr13');
+
+  // Snippet helper produces valid JSON for vercel.json
+  const parsedSnippet = JSON.parse(buildVercelRedirectSnippet('qr11')) as {
+    source: string;
+    destination: string;
+    permanent: boolean;
+  };
+  assert.equal(parsedSnippet.source, '/q/qr11');
+  assert.equal(parsedSnippet.permanent, false);
+  assert.equal(
+    VERCEL_DESTINATION_NOTICE,
+    'Para trocar o destino, altere o vercel.json e publique novamente.'
+  );
 });
 
 test('Permanent URL formatter produces clean short URLs without duplicate slashes or extra params', () => {
@@ -323,7 +369,7 @@ test('Filename sanitization and device category classification', () => {
 });
 
 test('Base URL analyzer distinguishes custom domains, official Vercel domains, and Google AI Studio previews', () => {
-  const custom = analyzeQrBaseUrl('https://meudominio.com', 'aB3x9');
+  const custom = analyzeQrBaseUrl('https://meudominio.com', 'qr1');
   assert.equal(custom.hostKind, 'custom');
   assert.equal(custom.isCustomDomain, true);
   assert.equal(custom.isAiStudioPreview, false);
@@ -331,7 +377,7 @@ test('Base URL analyzer distinguishes custom domains, official Vercel domains, a
   assert.equal(custom.isTemporaryPlatformHost, false);
   assert.equal(custom.recommendation, null);
 
-  const vercel = analyzeQrBaseUrl('https://qr-dinamico.vercel.app', 'aB3x9');
+  const vercel = analyzeQrBaseUrl('https://qr-dinamico.vercel.app', 'qr1');
   assert.equal(vercel.hostKind, 'vercel');
   assert.equal(vercel.isOfficialVercelDomain, true);
   assert.equal(vercel.isAiStudioPreview, false);
@@ -344,14 +390,14 @@ test('Base URL analyzer distinguishes custom domains, official Vercel domains, a
     'https://aistudio.google.com/apps',
   ]) {
     assert.equal(isAiStudioHost(aisUrl), true, `Expected AI Studio host detected: ${aisUrl}`);
-    const diag = analyzeQrBaseUrl(aisUrl, 'aB3x9');
+    const diag = analyzeQrBaseUrl(aisUrl, 'qr1');
     assert.equal(diag.hostKind, 'aistudio_preview');
     assert.equal(diag.isAiStudioPreview, true);
     assert.equal(diag.isCustomDomain, false);
     assert.ok(diag.recommendation && diag.recommendation.includes('Google AI Studio'));
   }
 
-  const local = analyzeQrBaseUrl('http://localhost:3000', 'aB3x9');
+  const local = analyzeQrBaseUrl('http://localhost:3000', 'qr1');
   assert.equal(local.hostKind, 'local');
   assert.equal(local.isTemporaryPlatformHost, true);
 });

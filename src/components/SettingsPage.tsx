@@ -289,7 +289,7 @@ export function SettingsPage({
             >
               Domínio próprio ou oficial da Vercel usado na geração dos QR Codes (padrão{' '}
               <code className="font-mono text-[#0F1117] dark:text-white">
-                https://dominio.com/q/aB3x9
+                https://clique-aqui-agora.vercel.app/q/qr1
               </code>
               )
             </label>
@@ -303,8 +303,8 @@ export function SettingsPage({
             />
             {(() => {
               const activeDomain = (customBaseUrl.trim() || effectiveBaseUrl).replace(/\/+$/, '');
-              const diag = analyzeQrBaseUrl(activeDomain, 'aB3x9');
-              const sampleUrl = formatPermanentQrUrl(activeDomain, 'aB3x9');
+              const diag = analyzeQrBaseUrl(activeDomain, 'qr1');
+              const sampleUrl = formatPermanentQrUrl(activeDomain, 'qr1');
               const statusLabel = diag.isCustomDomain
                 ? 'Domínio próprio ativo'
                 : diag.isOfficialVercelDomain
@@ -383,7 +383,7 @@ export function SettingsPage({
           onChange={setDefaultAppearance}
           previewUrl={formatPermanentQrUrl(
             (customBaseUrl.trim() || effectiveBaseUrl).replace(/\/+$/, ''),
-            'aB3x9'
+            'qr1'
           )}
           logos={logos}
           onNavigateToLogos={onNavigateLogos}

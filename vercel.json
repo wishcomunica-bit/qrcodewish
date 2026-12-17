@@ -7,18 +7,62 @@
     "api/**/*.ts": {
       "memory": 256,
       "maxDuration": 10,
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,vercel.json}"
     }
   },
+  "redirects": [
+    {
+      "source": "/q/qr1",
+      "destination": "https://exemplo.com/destino-1",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr2",
+      "destination": "https://exemplo.com/destino-2",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr3",
+      "destination": "https://exemplo.com/destino-3",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr4",
+      "destination": "https://exemplo.com/destino-4",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr5",
+      "destination": "https://exemplo.com/destino-5",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr6",
+      "destination": "https://exemplo.com/destino-6",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr7",
+      "destination": "https://exemplo.com/destino-7",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr8",
+      "destination": "https://exemplo.com/destino-8",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr9",
+      "destination": "https://exemplo.com/destino-9",
+      "permanent": false
+    },
+    {
+      "source": "/q/qr10",
+      "destination": "https://exemplo.com/destino-10",
+      "permanent": false
+    }
+  ],
   "rewrites": [
-    {
-      "source": "/q/:slug",
-      "destination": "/api/redirect?slug=:slug"
-    },
-    {
-      "source": "/q/:slug/",
-      "destination": "/api/redirect?slug=:slug"
-    },
     {
       "source": "/((?!api/|q/|robots\\.txt).*)",
       "destination": "/index.html"

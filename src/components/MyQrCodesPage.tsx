@@ -7,7 +7,6 @@ import {
   PlusCircle,
   Eye,
   Pencil,
-  Link2,
   Palette,
   Download,
   BarChart3,
@@ -23,6 +22,7 @@ import {
   Square,
   ChevronLeft,
   ChevronRight,
+  Info,
 } from 'lucide-react';
 import type {
   LogoAsset,
@@ -38,8 +38,11 @@ import {
   formatPermanentQrUrl,
   getModuleThicknessSpec,
   sanitizeFileName,
-  validateTargetUrl,
 } from '../utils/validation';
+import {
+  VERCEL_DESTINATION_NOTICE,
+  getVercelQrDestination,
+} from '../utils/vercelQrCatalog';
 import {
   buildQrEps,
   buildQrPdfBlob,
@@ -53,7 +56,6 @@ import {
   setQrStatus,
   updateQrAppearance,
   updateQrMetadata,
-  updateQrTargetUrl,
 } from '../services/firestoreService';
 import { QrPreviewCanvas } from './QrPreviewCanvas';
 import { QrAppearanceEditor } from './QrAppearanceEditor';
@@ -99,15 +101,12 @@ export function MyQrCodesPage({
   // Active Modals
   const [viewQr, setViewQr] = useState<QrCodeRecord | null>(null);
   const [editQr, setEditQr] = useState<QrCodeRecord | null>(null);
-  const [targetQr, setTargetQr] = useState<QrCodeRecord | null>(null);
   const [appearanceQr, setAppearanceQr] = useState<QrCodeRecord | null>(null);
   const [exportQr, setExportQr] = useState<QrCodeRecord | null>(null);
   const [historyQr, setHistoryQr] = useState<QrCodeRecord | null>(null);
   const [archiveConfirmQr, setArchiveConfirmQr] = useState<QrCodeRecord | null>(null);
 
   // Modal Form States
-  const [targetInput, setTargetInput] = useState('');
-  const [targetError, setTargetError] = useState<string | null>(null);
   const [savingAction, setSavingAction] = useState(false);
 
   const [editForm, setEditForm] = useState({
@@ -115,7 +114,6 @@ export function MyQrCodesPage({
     internalCode: '',
     category: '',
     description: '',
-    targetUrl: '',
   });
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -132,16 +130,17 @@ export function MyQrCodesPage({
   const filteredQrs = useMemo(() => {
     const qLower = search.trim().toLowerCase();
     let list = operationalQrs.filter((item) => {
+      const vercelDest = getVercelQrDestination(item.slug) || '';
       if (filter === 'active' && item.status !== 'active') return false;
       if (filter === 'disabled' && item.status !== 'disabled') return false;
-      if (filter === 'no_target' && item.targetUrl.trim() !== '') return false;
+      if (filter === 'no_target' && vercelDest !== '') return false;
 
       if (qLower) {
         const match =
           item.name.toLowerCase().includes(qLower) ||
           item.slug.toLowerCase().includes(qLower) ||
           item.internalCode.toLowerCase().includes(qLower) ||
-          item.targetUrl.toLowerCase().includes(qLower);
+          vercelDest.toLowerCase().includes(qLower);
         if (!match) return false;
       }
       return true;
@@ -248,31 +247,6 @@ export function MyQrCodesPage({
     }
   };
 
-  const openChangeTarget = (qr: QrCodeRecord) => {
-    setTargetQr(qr);
-    setTargetInput(qr.targetUrl);
-    setTargetError(null);
-  };
-
-  const handleSaveTarget = async () => {
-    if (!targetQr) return;
-    const check = validateTargetUrl(targetInput, true);
-    if (!check.valid) {
-      setTargetError(check.error || 'URL inválida.');
-      return;
-    }
-    setSavingAction(true);
-    try {
-      await updateQrTargetUrl(targetQr, check.normalized);
-      onToast('success', `Destino de "${targetQr.name}" atualizado sem alterar o QR Code físico.`);
-      setTargetQr(null);
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Erro ao atualizar destino.');
-    } finally {
-      setSavingAction(false);
-    }
-  };
-
   const openEditModal = (qr: QrCodeRecord) => {
     setEditQr(qr);
     setEditForm({
@@ -280,7 +254,6 @@ export function MyQrCodesPage({
       internalCode: qr.internalCode,
       category: qr.category,
       description: qr.description,
-      targetUrl: qr.targetUrl,
     });
     setEditError(null);
   };
@@ -291,17 +264,9 @@ export function MyQrCodesPage({
       setEditError('O nome do produto é obrigatório.');
       return;
     }
-    const urlCheck = validateTargetUrl(editForm.targetUrl, true);
-    if (!urlCheck.valid) {
-      setEditError(urlCheck.error || 'URL inválida.');
-      return;
-    }
     setSavingAction(true);
     try {
-      await updateQrMetadata(editQr, {
-        ...editForm,
-        targetUrl: urlCheck.normalized,
-      });
+      await updateQrMetadata(editQr, editForm);
       onToast('success', 'Informações do QR Code atualizadas com sucesso.');
       setEditQr(null);
     } catch (err) {
@@ -397,7 +362,8 @@ export function MyQrCodesPage({
             Meus QR Codes
           </h1>
           <p className="text-sm text-[#667085] dark:text-[#8E95A5] mt-1">
-            Gerencie destinos, personalize a aparência, exporte em lote e acompanhe cada código permanente.
+            Personalize a aparência, exporte em lote e consulte cada código permanente.{' '}
+            {VERCEL_DESTINATION_NOTICE}
           </p>
         </div>
 
@@ -577,6 +543,7 @@ export function MyQrCodesPage({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {paginatedQrs.map((qr) => {
             const permUrl = formatPermanentQrUrl(baseUrl, qr.slug);
+            const vercelDest = getVercelQrDestination(qr.slug);
             const isSelected = selectedIds.has(qr.id);
             return (
               <article
@@ -627,11 +594,11 @@ export function MyQrCodesPage({
                     </div>
 
                     <p className="text-xs text-[#475467] dark:text-[#A1A7B8] truncate">
-                      {qr.targetUrl ? (
-                        <span title={qr.targetUrl}>{qr.targetUrl}</span>
+                      {vercelDest ? (
+                        <span title={`Destino no vercel.json: ${vercelDest}`}>{vercelDest}</span>
                       ) : (
                         <span className="text-amber-700 dark:text-amber-400">
-                          Sem destino configurado
+                          Não cadastrado no vercel.json
                         </span>
                       )}
                     </p>
@@ -663,16 +630,8 @@ export function MyQrCodesPage({
                   <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => openChangeTarget(qr)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold text-white bg-[#1060F0] hover:bg-[#0D50CE] transition-colors whitespace-nowrap"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      Alterar destino
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setExportQr(qr)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#0F1117] dark:text-white border border-[#E4E7EC] dark:border-[#2A2D38] hover:bg-[#F2F4F7] dark:hover:bg-[#1C1E26] transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold text-white bg-[#1060F0] hover:bg-[#0D50CE] transition-colors whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Baixar
@@ -791,7 +750,9 @@ export function MyQrCodesPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EAECF0] dark:divide-[#23252E] text-sm">
-              {paginatedQrs.map((qr) => (
+              {paginatedQrs.map((qr) => {
+                const vercelDest = getVercelQrDestination(qr.slug);
+                return (
                 <tr
                   key={qr.id}
                   className="hover:bg-[#F8F9FB] dark:hover:bg-[#16181F] transition-colors"
@@ -816,8 +777,12 @@ export function MyQrCodesPage({
                     <p className="text-xs font-mono text-[#1060F0] truncate">/q/{qr.slug}</p>
                   </td>
                   <td className="py-3 px-4 max-w-[230px]">
-                    <p className="text-xs text-[#475467] dark:text-[#A1A7B8] truncate">
-                      {qr.targetUrl || 'Sem destino configurado'}
+                    <p className="text-xs text-[#475467] dark:text-[#A1A7B8] truncate" title={vercelDest || undefined}>
+                      {vercelDest || (
+                        <span className="text-amber-700 dark:text-amber-400">
+                          Não cadastrado no vercel.json
+                        </span>
+                      )}
                     </p>
                   </td>
                   <td className="py-3 px-4 text-xs text-[#475467] dark:text-[#A1A7B8] whitespace-nowrap">
@@ -846,19 +811,10 @@ export function MyQrCodesPage({
                     <div className="flex items-center justify-end gap-1">
                       <button
                         type="button"
-                        onClick={() => openChangeTarget(qr)}
-                        title="Alterar destino"
-                        aria-label={`Alterar destino de ${qr.name}`}
-                        className="p-1.5 rounded-md text-[#1060F0] hover:bg-[#1060F0]/10"
-                      >
-                        <Link2 className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => setExportQr(qr)}
                         title="Baixar QR Code"
                         aria-label={`Baixar ${qr.name}`}
-                        className="p-1.5 rounded-md text-[#475467] dark:text-[#A1A7B8] hover:bg-[#F2F4F7] dark:hover:bg-[#23252E]"
+                        className="p-1.5 rounded-md text-[#1060F0] hover:bg-[#1060F0]/10"
                       >
                         <Download className="w-4 h-4" />
                       </button>
@@ -937,7 +893,8 @@ export function MyQrCodesPage({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1034,11 +991,15 @@ export function MyQrCodesPage({
               </div>
 
               <dl className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <dt className="text-[#667085]">Destino atual</dt>
+                <div className="col-span-2">
+                  <dt className="text-[#667085]">Destino atual no vercel.json (somente consulta)</dt>
                   <dd className="font-mono text-[#0F1117] dark:text-white break-all mt-0.5">
-                    {viewQr.targetUrl || 'Sem destino configurado'}
+                    {getVercelQrDestination(viewQr.slug) || 'Não cadastrado no vercel.json'}
                   </dd>
+                  <p className="flex items-center gap-1.5 text-[11px] text-[#667085] dark:text-[#8E95A5] mt-1">
+                    <Info className="w-3.5 h-3.5 text-[#1060F0] shrink-0" />
+                    <span>{VERCEL_DESTINATION_NOTICE}</span>
+                  </p>
                 </div>
                 <div>
                   <dt className="text-[#667085]">Leituras totais</dt>
@@ -1049,9 +1010,9 @@ export function MyQrCodesPage({
                 <div>
                   <dt className="text-[#667085]">Redirecionamento</dt>
                   <dd className="text-[#0F1117] dark:text-white mt-0.5">
-                    {viewQr.status === 'active'
-                      ? 'HTTP 307 direto (sem cache)'
-                      : 'HTTP 404 Not Found (desativado)'}
+                    {getVercelQrDestination(viewQr.slug)
+                      ? 'Vercel HTTP 307 (permanent: false)'
+                      : 'HTTP 404 (não cadastrado no vercel.json)'}
                   </dd>
                 </div>
                 <div>
@@ -1078,84 +1039,7 @@ export function MyQrCodesPage({
         </div>
       )}
 
-      {/* === MODAL 2: CHANGE DESTINATION URL === */}
-      {targetQr && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
-        >
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#111216] border border-[#E4E7EC] dark:border-[#23252E] shadow-2xl">
-            <div className="px-6 py-4 border-b border-[#E4E7EC] dark:border-[#23252E] flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold text-[#0F1117] dark:text-white">
-                  Alterar link de destino
-                </h2>
-                <p className="text-xs text-[#667085] mt-0.5">
-                  {targetQr.name} · <span className="font-mono">/q/{targetQr.slug}</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTargetQr(null)}
-                aria-label="Fechar modal de destino"
-                className="p-1.5 rounded-lg text-[#667085]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="change-target-input"
-                  className="block text-xs font-medium text-[#475467] dark:text-[#A1A7B8] mb-1.5"
-                >
-                  Novo link de destino (HTTP/HTTPS ou vazio para remover destino)
-                </label>
-                <input
-                  id="change-target-input"
-                  type="url"
-                  value={targetInput}
-                  onChange={(e) => {
-                    setTargetInput(e.target.value);
-                    setTargetError(null);
-                  }}
-                  placeholder="https://seusite.com.br/promocao"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-white dark:bg-[#16181F] text-sm font-mono text-[#0F1117] dark:text-white focus:outline-none focus:border-[#1060F0]"
-                />
-                {targetError && (
-                  <p role="alert" className="text-xs text-red-600 dark:text-red-400 mt-1.5">
-                    {targetError}
-                  </p>
-                )}
-              </div>
-              <p className="text-xs text-[#667085] dark:text-[#8E95A5]">
-                O QR Code impresso continuará idêntico. A alteração entra em vigor imediatamente e
-                será gravada no histórico de redirecionamentos.
-              </p>
-            </div>
-            <div className="px-6 py-4 border-t border-[#E4E7EC] dark:border-[#23252E] flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setTargetQr(null)}
-                className="px-4 py-2 rounded-lg text-sm font-medium text-[#475467] dark:text-[#A1A7B8]"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={savingAction}
-                onClick={handleSaveTarget}
-                className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1060F0] hover:bg-[#0D50CE] disabled:opacity-50"
-              >
-                {savingAction ? 'Salvando...' : 'Salvar novo destino'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* === MODAL 3: EDIT PRODUCT METADATA === */}
+      {/* === MODAL 2: EDIT PRODUCT METADATA === */}
       {editQr && (
         <div
           role="dialog"
@@ -1222,15 +1106,20 @@ export function MyQrCodesPage({
               </div>
               <div>
                 <label htmlFor="edit-url" className="block text-xs font-medium text-[#475467] dark:text-[#A1A7B8] mb-1">
-                  Link de destino
+                  Destino no vercel.json (somente consulta)
                 </label>
                 <input
                   id="edit-url"
-                  type="url"
-                  value={editForm.targetUrl}
-                  onChange={(e) => setEditForm((f) => ({ ...f, targetUrl: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-white dark:bg-[#16181F] text-sm font-mono text-[#0F1117] dark:text-white"
+                  type="text"
+                  readOnly
+                  disabled
+                  value={getVercelQrDestination(editQr.slug) || 'Não cadastrado no vercel.json'}
+                  className="w-full px-3 py-2 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-[#F8F9FB] dark:bg-[#16181F] text-sm font-mono text-[#667085] dark:text-[#8E95A5] cursor-not-allowed"
                 />
+                <p className="flex items-center gap-1.5 text-[11px] text-[#667085] dark:text-[#8E95A5] mt-1.5">
+                  <Info className="w-3.5 h-3.5 text-[#1060F0] shrink-0" />
+                  <span>{VERCEL_DESTINATION_NOTICE}</span>
+                </p>
               </div>
               <div>
                 <label htmlFor="edit-desc" className="block text-xs font-medium text-[#475467] dark:text-[#A1A7B8] mb-1">

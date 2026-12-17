@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,9 +7,9 @@ import {
   Download,
   ExternalLink,
   ShieldCheck,
-  AlertCircle,
   AlertTriangle,
   Globe,
+  Info,
 } from 'lucide-react';
 import type {
   LogoAsset,
@@ -22,8 +22,15 @@ import {
   formatPermanentQrUrl,
   getModuleThicknessSpec,
   sanitizeAppearance,
-  validateTargetUrl,
 } from '../utils/validation';
+import {
+  VERCEL_DESTINATION_NOTICE,
+  buildVercelRedirectSnippet,
+  getAvailableVercelQrSlots,
+  getNextSequentialQrSlot,
+  getVercelQrDestination,
+  isSlugConfiguredInVercel,
+} from '../utils/vercelQrCatalog';
 import { createDynamicQrCode } from '../services/firestoreService';
 import { QrAppearanceEditor } from './QrAppearanceEditor';
 import { QrPreviewCanvas } from './QrPreviewCanvas';
@@ -32,6 +39,7 @@ import { ExportQrModal } from './ExportQrModal';
 interface CreateQrWizardPageProps {
   ownerId: string;
   baseUrl: string;
+  existingSlugs: string[];
   defaultAppearance: QrAppearance;
   initialAppearanceOverride: QrAppearance | null;
   onClearAppearanceOverride: () => void;
@@ -44,7 +52,7 @@ interface CreateQrWizardPageProps {
 
 const STEPS = [
   { num: 1, title: 'Identificação' },
-  { num: 2, title: 'Link de destino' },
+  { num: 2, title: 'Código e destino' },
   { num: 3, title: 'Personalização' },
   { num: 4, title: 'Pré-visualização' },
   { num: 5, title: 'Geração' },
@@ -53,6 +61,7 @@ const STEPS = [
 export function CreateQrWizardPage({
   ownerId,
   baseUrl,
+  existingSlugs,
   defaultAppearance,
   initialAppearanceOverride,
   onClearAppearanceOverride,
@@ -70,11 +79,34 @@ export function CreateQrWizardPage({
   const [category, setCategory] = useState('');
   const [description, setDescription] = useState('');
 
-  // Step 2: Destination URL
-  const [targetUrl, setTargetUrl] = useState('');
-  const [configureLater, setConfigureLater] = useState(false);
-  const [urlError, setUrlError] = useState<string | null>(null);
+  // Step 2: Sequential Vercel slot (qr1..qr10 from vercel.json, then qr11, qr12...)
+  const availableVercelSlots = useMemo(
+    () => getAvailableVercelQrSlots(existingSlugs),
+    [existingSlugs]
+  );
+  const nextSequentialSlot = useMemo(
+    () => getNextSequentialQrSlot(existingSlugs),
+    [existingSlugs]
+  );
+  const [selectedSlug, setSelectedSlug] = useState<string>(() => nextSequentialSlot.slug);
   const [nameError, setNameError] = useState<string | null>(null);
+
+  // Keep selectedSlug synchronized with available slots when existingSlugs updates
+  useEffect(() => {
+    if (availableVercelSlots.length > 0) {
+      const stillAvailable = availableVercelSlots.some((slot) => slot.slug === selectedSlug);
+      if (!stillAvailable) {
+        setSelectedSlug(availableVercelSlots[0].slug);
+      }
+    } else if (selectedSlug !== nextSequentialSlot.slug) {
+      setSelectedSlug(nextSequentialSlot.slug);
+    }
+  }, [availableVercelSlots, nextSequentialSlot.slug, selectedSlug]);
+
+  const activeSlot = useMemo(() => {
+    const matched = availableVercelSlots.find((slot) => slot.slug === selectedSlug);
+    return matched || nextSequentialSlot;
+  }, [availableVercelSlots, selectedSlug, nextSequentialSlot]);
 
   // Step 3: Appearance (automatically loads last saved user preference or duplicated style!)
   const [appearance, setAppearance] = useState<QrAppearance>(() =>
@@ -94,8 +126,9 @@ export function CreateQrWizardPage({
     }
   }, [initialAppearanceOverride, onClearAppearanceOverride]);
 
-  const previewUrl = formatPermanentQrUrl(baseUrl, createdQr?.slug || 'aB3x9');
-  const domainDiag = analyzeQrBaseUrl(baseUrl, 'aB3x9');
+  const activeSlug = createdQr?.slug || activeSlot.slug;
+  const previewUrl = formatPermanentQrUrl(baseUrl, activeSlug);
+  const domainDiag = analyzeQrBaseUrl(baseUrl, activeSlug);
 
   const validateStep1 = (): boolean => {
     if (!name.trim()) {
@@ -106,24 +139,8 @@ export function CreateQrWizardPage({
     return true;
   };
 
-  const validateStep2 = (): boolean => {
-    if (configureLater) {
-      setUrlError(null);
-      return true;
-    }
-    const res = validateTargetUrl(targetUrl, false);
-    if (!res.valid) {
-      setUrlError(res.error || 'Informe uma URL HTTP ou HTTPS válida.');
-      return false;
-    }
-    setUrlError(null);
-    setTargetUrl(res.normalized);
-    return true;
-  };
-
   const handleNext = () => {
     if (step === 1 && !validateStep1()) return;
-    if (step === 2 && !validateStep2()) return;
     if (step === 3 && readability && !readability.readable) {
       onToast(
         'warning',
@@ -135,21 +152,21 @@ export function CreateQrWizardPage({
   };
 
   const handleGenerate = async () => {
-    if (!validateStep1() || !validateStep2()) {
+    if (!validateStep1()) {
       setStep(1);
       return;
     }
     setCreating(true);
     try {
       const cleanApp = sanitizeAppearance(appearance);
-      const finalTarget = configureLater ? '' : validateTargetUrl(targetUrl, true).normalized;
-      const { id, slug } = await createDynamicQrCode({
+      const { id, slug, targetUrl: storedTarget } = await createDynamicQrCode({
         ownerId,
         name: name.trim(),
         internalCode: internalCode.trim(),
         category: category.trim(),
         description: description.trim(),
-        targetUrl: finalTarget,
+        preferredSlug: activeSlot.slug,
+        existingSlugs,
         appearance: cleanApp,
       });
 
@@ -161,7 +178,7 @@ export function CreateQrWizardPage({
         category: category.trim(),
         description: description.trim(),
         slug,
-        targetUrl: finalTarget,
+        targetUrl: storedTarget,
         status: 'active',
         appearance: cleanApp,
         scanCount: 0,
@@ -170,10 +187,17 @@ export function CreateQrWizardPage({
         updatedAt: new Date(),
       });
       setStep(5);
-      onToast(
-        'success',
-        'QR Code dinâmico criado no Firestore e aparência salva como padrão para os próximos códigos.'
-      );
+      if (isSlugConfiguredInVercel(slug)) {
+        onToast(
+          'success',
+          `QR Code /q/${slug} criado com sucesso e aparência salva como padrão para os próximos códigos.`
+        );
+      } else {
+        onToast(
+          'warning',
+          `QR Code /q/${slug} criado. Adicione /q/${slug} no vercel.json e publique novamente antes de imprimir.`
+        );
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Erro ao criar QR Code.');
     } finally {
@@ -188,14 +212,17 @@ export function CreateQrWizardPage({
     onToast('success', 'Endereço permanente copiado para a área de transferência.');
   };
 
+  const handleCopySnippet = async (slug: string) => {
+    await navigator.clipboard.writeText(buildVercelRedirectSnippet(slug));
+    onToast('success', `Trecho do vercel.json para /q/${slug} copiado.`);
+  };
+
   const handleResetWizard = () => {
     setStep(1);
     setName('');
     setInternalCode('');
     setCategory('');
     setDescription('');
-    setTargetUrl('');
-    setConfigureLater(false);
     setCreatedQr(null);
     // Keeps current appearance automatically as the newly saved user preference!
   };
@@ -208,8 +235,8 @@ export function CreateQrWizardPage({
           Criar QR Code dinâmico
         </h1>
         <p className="text-sm text-[#667085] dark:text-[#8E95A5] mt-1">
-          O QR Code armazenará apenas o endereço permanente exclusivo. Você poderá alterar o link
-          de destino a qualquer momento sem reimprimir o material.
+          O QR Code utiliza os códigos sequenciais configurados no vercel.json (/q/qr1 até /q/qr10 e
+          próximos na sequência), mantendo o redirecionamento direto pela Vercel.
         </p>
       </div>
 
@@ -340,81 +367,139 @@ export function CreateQrWizardPage({
           </div>
         )}
 
-        {/* STEP 2: DESTINATION URL */}
+        {/* STEP 2: SEQUENTIAL CODE & READ-ONLY VERCEL.JSON DESTINATION */}
         {step === 2 && (
           <div className="max-w-2xl space-y-6">
             <div className="space-y-4">
               <div>
                 <h2 className="text-lg font-semibold text-[#0F1117] dark:text-white">
-                  Etapa 2 — Link de destino
+                  Etapa 2 — Código curto e destino (vercel.json)
                 </h2>
                 <p className="text-xs text-[#667085] dark:text-[#8E95A5] mt-1">
-                  Informe qualquer URL HTTP ou HTTPS válida (site, loja, WhatsApp, PDF hospedado ou
-                  catálogo). Ao escanear um QR Code ativo, o endpoint permanente responde
-                  imediatamente com redirecionamento HTTP 307 direto para esta URL.
+                  O redirecionamento é feito diretamente pela Vercel com os códigos sequenciais{' '}
+                  <code className="font-mono">/q/qr1</code> até{' '}
+                  <code className="font-mono">/q/qr10</code> (e próximos na sequência).
                 </p>
               </div>
 
-              <div>
-                <label
-                  htmlFor="qr-target-url"
-                  className="block text-sm font-medium text-[#0F1117] dark:text-white mb-1.5"
-                >
-                  URL de destino atual
-                </label>
-                <input
-                  id="qr-target-url"
-                  type="url"
-                  disabled={configureLater}
-                  value={targetUrl}
-                  onChange={(e) => {
-                    setTargetUrl(e.target.value);
-                    if (urlError) setUrlError(null);
-                  }}
-                  placeholder="https://seusite.com.br/produto"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-white dark:bg-[#16181F] text-sm font-mono text-[#0F1117] dark:text-white focus:outline-none focus:border-[#1060F0] disabled:opacity-50"
-                />
-                {urlError && (
+              {availableVercelSlots.length > 0 ? (
+                <div>
+                  <label
+                    htmlFor="qr-slot-select"
+                    className="block text-sm font-medium text-[#0F1117] dark:text-white mb-1.5"
+                  >
+                    Código curto disponível no vercel.json
+                  </label>
+                  <select
+                    id="qr-slot-select"
+                    value={activeSlot.slug}
+                    onChange={(e) => setSelectedSlug(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-white dark:bg-[#16181F] text-sm font-mono text-[#0F1117] dark:text-white focus:outline-none focus:border-[#1060F0]"
+                  >
+                    {availableVercelSlots.map((slot) => (
+                      <option key={slot.slug} value={slot.slug}>
+                        {slot.slug} ({slot.source}) — {slot.destination}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="qr-slot-overflow"
+                      className="block text-sm font-medium text-[#0F1117] dark:text-white mb-1.5"
+                    >
+                      Próximo código na sequência
+                    </label>
+                    <input
+                      id="qr-slot-overflow"
+                      type="text"
+                      readOnly
+                      disabled
+                      value={`${activeSlot.slug} (${activeSlot.source})`}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-[#F8F9FB] dark:bg-[#16181F] text-sm font-mono text-[#0F1117] dark:text-white opacity-90"
+                    />
+                  </div>
+
                   <div
                     role="alert"
-                    className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400 mt-2"
+                    className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-3 text-xs text-amber-900 dark:text-amber-200"
                   >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{urlError}</span>
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-semibold">
+                          Atenção: adicione <code className="font-mono">{activeSlot.source}</code>{' '}
+                          no vercel.json antes de imprimir
+                        </p>
+                        <p className="leading-relaxed">
+                          Todos os 10 códigos pré-configurados no <code className="font-mono">vercel.json</code>{' '}
+                          (qr1 até qr10) já foram utilizados. Este QR Code será criado como{' '}
+                          <code className="font-mono font-semibold">{activeSlot.slug}</code>.
+                          Inclua a entrada abaixo em <code className="font-mono">"redirects"</code>{' '}
+                          no <code className="font-mono">vercel.json</code> e publique novamente
+                          antes de imprimir.
+                        </p>
+                      </div>
+                    </div>
+                    <pre className="p-3 rounded-lg bg-white/90 dark:bg-[#111216] border border-amber-200/80 dark:border-amber-800/50 text-[11px] font-mono text-[#0F1117] dark:text-white overflow-x-auto">
+                      {buildVercelRedirectSnippet(activeSlot.slug)}
+                    </pre>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySnippet(activeSlot.slug)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copiar trecho para o vercel.json
+                    </button>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              <label className="inline-flex items-center gap-2.5 text-sm text-[#475467] dark:text-[#A1A7B8] cursor-pointer">
+              <div>
+                <label
+                  htmlFor="qr-target-readonly"
+                  className="block text-sm font-medium text-[#0F1117] dark:text-white mb-1.5"
+                >
+                  Destino atual no vercel.json (somente consulta)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={configureLater}
-                  onChange={(e) => {
-                    setConfigureLater(e.target.checked);
-                    if (e.target.checked) setUrlError(null);
-                  }}
-                  className="w-4 h-4 accent-[#1060F0]"
+                  id="qr-target-readonly"
+                  type="text"
+                  readOnly
+                  disabled
+                  value={
+                    activeSlot.inVercelJson && activeSlot.destination
+                      ? activeSlot.destination
+                      : 'Ainda não cadastrado no vercel.json'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-[#D0D5DD] dark:border-[#2A2D38] bg-[#F8F9FB] dark:bg-[#16181F] text-sm font-mono text-[#475467] dark:text-[#A1A7B8] cursor-not-allowed"
                 />
-                <span>Criar agora sem link de destino e configurar depois</span>
-              </label>
+                <p className="flex items-center gap-1.5 text-xs text-[#667085] dark:text-[#8E95A5] mt-2">
+                  <Info className="w-3.5 h-3.5 text-[#1060F0] shrink-0" />
+                  <span>{VERCEL_DESTINATION_NOTICE}</span>
+                </p>
+              </div>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#16181F] border border-[#E4E7EC] dark:border-[#23252E] space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#0F1117] dark:text-white">
                 <Globe className="w-4 h-4 text-[#1060F0] shrink-0" />
-                <span>Endereço curto permanente e redirecionamento direto</span>
+                <span>Endereço curto gravado no QR Code</span>
               </div>
 
               <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#111216] border border-[#E4E7EC] dark:border-[#23252E]">
                 <code className="text-xs font-mono font-semibold text-[#1060F0] break-all">
-                  {formatPermanentQrUrl(baseUrl, 'aB3x9')}
+                  {formatPermanentQrUrl(baseUrl, activeSlot.slug)}
                 </code>
               </div>
 
               <p className="text-xs text-[#667085] dark:text-[#8E95A5] leading-relaxed">
-                QR Code ativo: redirecionamento HTTP 307 direto em um único salto no servidor (sem
-                página intermediária, sem JavaScript e sem cache). QR Code desativado ou sem
-                destino: resposta HTTP 404 Not Found sem redirecionamento e sem expor URLs anteriores.
+                Redirecionamento temporário HTTP 307 (<code className="font-mono">permanent: false</code>)
+                direto pela Vercel, sem consulta ao banco. Códigos não cadastrados no{' '}
+                <code className="font-mono">vercel.json</code> retornam HTTP 404.
               </p>
 
               {domainDiag.recommendation && (
@@ -500,7 +585,7 @@ export function CreateQrWizardPage({
                 </h2>
                 <p className="text-xs text-[#667085] dark:text-[#8E95A5] mt-1">
                   Verifique todos os detalhes. Após confirmar, o identificador permanente{' '}
-                  <span className="font-mono">/q/slug</span> será gerado no Firestore e não poderá ser alterado.
+                  <span className="font-mono">/q/{activeSlot.slug}</span> será salvo no painel.
                 </p>
               </div>
 
@@ -508,6 +593,10 @@ export function CreateQrWizardPage({
                 <div className="py-2.5 flex justify-between gap-4">
                   <dt className="text-[#667085] dark:text-[#8E95A5]">Produto</dt>
                   <dd className="font-semibold text-[#0F1117] dark:text-white text-right">{name}</dd>
+                </div>
+                <div className="py-2.5 flex justify-between gap-4">
+                  <dt className="text-[#667085] dark:text-[#8E95A5]">Código do QR</dt>
+                  <dd className="font-mono font-semibold text-[#1060F0]">/q/{activeSlot.slug}</dd>
                 </div>
                 {internalCode && (
                   <div className="py-2.5 flex justify-between gap-4">
@@ -522,15 +611,17 @@ export function CreateQrWizardPage({
                   </div>
                 )}
                 <div className="py-2.5 flex justify-between gap-4">
-                  <dt className="text-[#667085] dark:text-[#8E95A5]">Link de destino</dt>
+                  <dt className="text-[#667085] dark:text-[#8E95A5]">Destino no vercel.json</dt>
                   <dd className="font-mono text-xs text-[#1060F0] truncate max-w-[280px] text-right">
-                    {configureLater ? 'Sem destino configurado' : targetUrl}
+                    {activeSlot.inVercelJson && activeSlot.destination
+                      ? activeSlot.destination
+                      : 'Adicionar no vercel.json antes de imprimir'}
                   </dd>
                 </div>
                 <div className="py-2.5 flex justify-between gap-4">
                   <dt className="text-[#667085] dark:text-[#8E95A5]">Redirecionamento</dt>
                   <dd className="text-[#0F1117] dark:text-white text-right">
-                    HTTP 307 direto (sem cache)
+                    Vercel HTTP 307 (permanent: false)
                   </dd>
                 </div>
                 <div className="py-2.5 flex justify-between gap-4">
@@ -559,11 +650,24 @@ export function CreateQrWizardPage({
                 <ShieldCheck className="w-4 h-4 text-[#1060F0] shrink-0 mt-0.5" />
                 <span>
                   O QR Code conterá apenas o endereço permanente curto{' '}
-                  <code className="font-mono text-[#1060F0]">{previewUrl}</code> (sem parâmetros ou
-                  tokens internos). Quando ativo, redireciona via HTTP 307 diretamente para o
-                  destino; quando desativado, retorna HTTP 404 sem redirecionamento.
+                  <code className="font-mono text-[#1060F0]">{previewUrl}</code>.{' '}
+                  {VERCEL_DESTINATION_NOTICE}
                 </span>
               </div>
+
+              {!activeSlot.inVercelJson && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    O código <code className="font-mono font-semibold">{activeSlot.source}</code>{' '}
+                    ainda não existe no <code className="font-mono">vercel.json</code>. Adicione-o e
+                    publique novamente antes de imprimir este QR Code.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -584,41 +688,84 @@ export function CreateQrWizardPage({
               <div className="flex items-center gap-2.5 text-emerald-700 dark:text-emerald-400">
                 <CheckCircle2 className="w-5 h-5" />
                 <span className="text-sm font-semibold">
-                  QR Code dinâmico gerado e salvo no Firestore
+                  QR Code dinâmico gerado e salvo no painel
                 </span>
               </div>
 
               <h2 className="text-xl font-bold text-[#0F1117] dark:text-white">{createdQr.name}</h2>
 
-              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#16181F] border border-[#E4E7EC] dark:border-[#23252E] space-y-2">
-                <span className="text-xs font-medium text-[#667085] dark:text-[#8E95A5]">
-                  Endereço permanente (conteúdo gravado no QR Code)
-                </span>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <code className="text-sm font-mono font-semibold text-[#1060F0] break-all">
-                    {formatPermanentQrUrl(baseUrl, createdQr.slug)}
-                  </code>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleCopyPermanent}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-[#2A2D38] text-xs font-medium text-[#0F1117] dark:text-white hover:bg-white dark:hover:bg-[#23252E]"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      Copiar
-                    </button>
-                    <a
-                      href={formatPermanentQrUrl(baseUrl, createdQr.slug)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-[#2A2D38] text-xs font-medium text-[#0F1117] dark:text-white hover:bg-white dark:hover:bg-[#23252E]"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Testar link
-                    </a>
+              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#16181F] border border-[#E4E7EC] dark:border-[#23252E] space-y-3">
+                <div className="space-y-1.5">
+                  <span className="text-xs font-medium text-[#667085] dark:text-[#8E95A5]">
+                    Endereço permanente (conteúdo gravado no QR Code)
+                  </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <code className="text-sm font-mono font-semibold text-[#1060F0] break-all">
+                      {formatPermanentQrUrl(baseUrl, createdQr.slug)}
+                    </code>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyPermanent}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-[#2A2D38] text-xs font-medium text-[#0F1117] dark:text-white hover:bg-white dark:hover:bg-[#23252E]"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar
+                      </button>
+                      <a
+                        href={formatPermanentQrUrl(baseUrl, createdQr.slug)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-[#2A2D38] text-xs font-medium text-[#0F1117] dark:text-white hover:bg-white dark:hover:bg-[#23252E]"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Testar link
+                      </a>
+                    </div>
                   </div>
                 </div>
+
+                <div className="pt-2.5 border-t border-[#E4E7EC] dark:border-[#23252E] space-y-1">
+                  <span className="text-xs font-medium text-[#667085] dark:text-[#8E95A5] block">
+                    Destino atual no vercel.json (somente consulta)
+                  </span>
+                  <p className="text-xs font-mono text-[#0F1117] dark:text-white break-all">
+                    {getVercelQrDestination(createdQr.slug) ||
+                      'Ainda não cadastrado no vercel.json'}
+                  </p>
+                  <p className="text-[11px] text-[#667085] dark:text-[#8E95A5]">
+                    {VERCEL_DESTINATION_NOTICE}
+                  </p>
+                </div>
               </div>
+
+              {!isSlugConfiguredInVercel(createdQr.slug) && (
+                <div
+                  role="alert"
+                  className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2.5 text-xs text-amber-900 dark:text-amber-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      <strong>Importante antes de imprimir:</strong> o código{' '}
+                      <code className="font-mono font-semibold">/q/{createdQr.slug}</code> ainda
+                      não está no <code className="font-mono">vercel.json</code>. Adicione a regra
+                      abaixo e publique novamente na Vercel para que o redirecionamento funcione.
+                    </p>
+                  </div>
+                  <pre className="p-2.5 rounded-lg bg-white/90 dark:bg-[#111216] border border-amber-200/80 dark:border-amber-800/50 text-[11px] font-mono text-[#0F1117] dark:text-white overflow-x-auto">
+                    {buildVercelRedirectSnippet(createdQr.slug)}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySnippet(createdQr.slug)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar trecho para o vercel.json
+                  </button>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button

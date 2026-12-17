@@ -119,11 +119,18 @@ function MainApp() {
     else root.classList.remove('dark');
   }, [theme]);
 
+  const userUid = user?.uid ?? '';
+  const userEmail = user?.email ?? '';
+  const userEmailVerified = Boolean(user?.emailVerified);
+  const hasProfile = Boolean(profile);
+
   // Fetch runtime infrastructure config strictly AFTER verified allowlist authorization succeeds
   useEffect(() => {
-    if (!authReady || !user || !isAuthorized) return;
+    if (!authReady || !userUid || !isAuthorized) return;
+    const currentUser = auth.currentUser;
+    if (!currentUser || currentUser.uid !== userUid) return;
     let active = true;
-    user
+    currentUser
       .getIdToken()
       .then((token) =>
         fetch('/api/config/public', {
@@ -138,7 +145,7 @@ function MainApp() {
     return () => {
       active = false;
     };
-  }, [authReady, user, isAuthorized]);
+  }, [authReady, userUid, isAuthorized]);
 
   // Reset in-flight auth lock if page is restored from browser bfcache
   useEffect(() => {
@@ -272,11 +279,14 @@ function MainApp() {
     };
   }, [clearAuthenticatedData, revokeUnauthorizedSession]);
 
-  // Attach owner-scoped Firestore real-time listeners strictly AFTER auth AND allowlist authorization succeed
+  // Attach owner-scoped Firestore real-time listeners strictly AFTER auth AND allowlist authorization succeed.
+  // CRITICAL: Depend ONLY on primitive session flags (never `profile` or `user` object references) so profile
+  // snapshots never tear down and re-subscribe listeners in a loop or exhaust Firestore read quota.
   useEffect(() => {
-    if (!authReady || !user || !isAuthorized || !profile) return;
-    const uid = user.uid;
+    if (!authReady || !userUid || !isAuthorized || !hasProfile) return;
+    const uid = userUid;
     let revoked = false;
+    let quotaErrorLogged = false;
 
     const handleRevocation = (message: string) => {
       if (revoked) return;
@@ -288,16 +298,42 @@ function MainApp() {
       if (isPermissionDeniedError(err)) {
         handleRevocation(UNAUTHORIZED_EMAIL_MESSAGE);
       } else {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code.includes('resource-exhausted')) {
+          if (!quotaErrorLogged) {
+            quotaErrorLogged = true;
+            console.error('Cota diária do Firestore excedida (resource-exhausted).', err);
+          }
+          return;
+        }
         console.error('Erro no listener do Firestore:', err);
       }
     };
 
     const unsubs = [
-      subscribeUserAuthorization(user.email || '', user.emailVerified, handleRevocation),
+      subscribeUserAuthorization(userEmail, userEmailVerified, handleRevocation),
       subscribeUserProfile(
         uid,
         (partial) => {
-          setProfile((prev) => (prev ? { ...prev, ...partial } : prev));
+          setProfile((prev) => {
+            if (!prev) return prev;
+            const sameDisplayName =
+              partial.displayName === undefined || partial.displayName === prev.displayName;
+            const sameEmail = partial.email === undefined || partial.email === prev.email;
+            const sameTheme = partial.theme === undefined || partial.theme === prev.theme;
+            const sameBaseUrl =
+              partial.customBaseUrl === undefined || partial.customBaseUrl === prev.customBaseUrl;
+            const sameAppearance =
+              partial.defaultAppearance === undefined ||
+              JSON.stringify(partial.defaultAppearance) === JSON.stringify(prev.defaultAppearance);
+            if (sameDisplayName && sameEmail && sameTheme && sameBaseUrl && sameAppearance) {
+              return prev;
+            }
+            return { ...prev, ...partial };
+          });
           if (partial.theme) setTheme(partial.theme);
         },
         handleListenerError
@@ -313,7 +349,7 @@ function MainApp() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user, isAuthorized, profile, revokeUnauthorizedSession]);
+  }, [authReady, userUid, userEmail, userEmailVerified, isAuthorized, hasProfile, revokeUnauthorizedSession]);
 
   // Merge scan counters into QR Code records
   const qrCodes = useMemo<QrCodeRecord[]>(() => {
@@ -496,6 +532,7 @@ function MainApp() {
             <CreateQrWizardPage
               ownerId={user.uid}
               baseUrl={effectiveBaseUrl}
+              existingSlugs={rawQrCodes.map((q) => q.slug)}
               defaultAppearance={profile.defaultAppearance || DEFAULT_QR_APPEARANCE}
               initialAppearanceOverride={appearanceOverride}
               onClearAppearanceOverride={() => setAppearanceOverride(null)}

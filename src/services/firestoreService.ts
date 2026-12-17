@@ -8,11 +8,13 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   onSnapshot,
   writeBatch,
   serverTimestamp,
   Timestamp,
   type Unsubscribe,
+  type WriteBatch,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -38,13 +40,16 @@ import {
   type UserProfile,
 } from '../types';
 import {
-  findAvailableShortSlug,
   generateDocumentId,
   getModuleThicknessSpec,
   isAiStudioHost,
   sanitizeAppearance,
   validateTargetUrl,
 } from '../utils/validation';
+import {
+  buildSequentialSlugCandidates,
+  getVercelQrDestination,
+} from '../utils/vercelQrCatalog';
 
 function tsToDate(val: unknown): Date | null {
   if (val instanceof Timestamp) return val.toDate();
@@ -244,14 +249,31 @@ export async function updateUserSettings(
 }
 
 /**
- * Allocates a guaranteed unique, short (5..8 char), non-sequential alphanumeric slug that has NEVER been used before.
- * Starts at 5 chars (e.g. "aB3x9") and automatically escalates to 6, 7, or 8 chars on collision.
+ * Allocates the next available sequential QR slug following `vercel.json` (`qr1`..`qr10`)
+ * and continuing sequentially (`qr11`, `qr12`, ...) when all preconfigured slots are in use.
+ * Never generates random slugs and never reuses slugs present in `usedSlugs`.
  */
-async function allocateUniqueSlug(): Promise<string> {
-  return findAvailableShortSlug(async (candidate) => {
-    const snap = await getDoc(doc(db, 'usedSlugs', candidate));
-    return snap.exists();
-  });
+async function allocateSequentialQrSlug(
+  preferredSlug?: string,
+  existingSlugs: string[] = []
+): Promise<string> {
+  const candidates = buildSequentialSlugCandidates(preferredSlug, existingSlugs);
+  for (const candidate of candidates) {
+    try {
+      const snap = await getDoc(doc(db, 'usedSlugs', candidate));
+      if (!snap.exists()) {
+        return candidate;
+      }
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          'Permissão negada ao validar o código curto no Firestore. Atualize e publique o firestore.rules no Firebase Console para aceitar códigos de 3 caracteres (qr1..qr10).'
+        );
+      }
+      throw error;
+    }
+  }
+  throw new Error('Não foi possível alocar o próximo código sequencial disponível.');
 }
 
 export interface CreateQrInput {
@@ -260,20 +282,19 @@ export interface CreateQrInput {
   internalCode: string;
   category: string;
   description: string;
-  targetUrl: string;
+  preferredSlug?: string;
+  existingSlugs?: string[];
   appearance: QrAppearance;
 }
 
-export async function createDynamicQrCode(input: CreateQrInput): Promise<{ id: string; slug: string }> {
+export async function createDynamicQrCode(input: CreateQrInput): Promise<{ id: string; slug: string; targetUrl: string }> {
   const name = input.name.trim().slice(0, 140);
   if (!name) throw new Error('O nome do produto é obrigatório.');
 
-  const urlCheck = validateTargetUrl(input.targetUrl, true);
-  if (!urlCheck.valid) {
-    throw new Error(urlCheck.error || 'Link de destino inválido.');
-  }
-
-  const slug = await allocateUniqueSlug();
+  const slug = await allocateSequentialQrSlug(input.preferredSlug, input.existingSlugs || []);
+  const vercelDestination = getVercelQrDestination(slug) || '';
+  const urlCheck = validateTargetUrl(vercelDestination, true);
+  const safeStoredTarget = urlCheck.valid ? urlCheck.normalized : '';
   const qrId = generateDocumentId('qr');
   const logId = generateDocumentId('act');
   const cleanAppearance = sanitizeAppearance(input.appearance);
@@ -288,12 +309,12 @@ export async function createDynamicQrCode(input: CreateQrInput): Promise<{ id: s
     createdAt: now,
   });
 
-  // 2. Public minimal direct-redirect document (no admin PII or internal product names)
+  // 2. Public minimal direct-redirect document (reference copy; actual redirects are served by vercel.json)
   batch.set(doc(db, 'publicRedirects', slug), {
     slug,
     qrId,
     ownerId: input.ownerId,
-    targetUrl: urlCheck.normalized,
+    targetUrl: safeStoredTarget,
     status: 'active',
     updatedAt: now,
   });
@@ -316,7 +337,7 @@ export async function createDynamicQrCode(input: CreateQrInput): Promise<{ id: s
     category: input.category.trim().slice(0, 80),
     description: input.description.trim().slice(0, 500),
     slug,
-    targetUrl: urlCheck.normalized,
+    targetUrl: safeStoredTarget,
     status: 'active',
     appearance: cleanAppearance,
     createdAt: now,
@@ -342,119 +363,68 @@ export async function createDynamicQrCode(input: CreateQrInput): Promise<{ id: s
 
   try {
     await batch.commit();
-    return { id: qrId, slug };
+    return { id: qrId, slug, targetUrl: safeStoredTarget };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `qrCodes/${qrId}`);
   }
 }
 
-export async function updateQrTargetUrl(
+async function syncPublicRedirectInBatch(
+  batch: WriteBatch,
   qr: QrCodeRecord,
-  newRawUrl: string
+  nextTargetUrl: string,
+  nextStatus: QrStatus,
+  now: ReturnType<typeof serverTimestamp>
 ): Promise<void> {
-  const urlCheck = validateTargetUrl(newRawUrl, true);
-  if (!urlCheck.valid) {
-    throw new Error(urlCheck.error || 'Link de destino inválido.');
+  const pubRef = doc(db, 'publicRedirects', qr.slug);
+  const publicTarget = nextStatus === 'active' ? nextTargetUrl : '';
+
+  let exists = true;
+  try {
+    const pubSnap = await getDoc(pubRef);
+    exists = pubSnap.exists();
+  } catch {
+    // Fall back to update when read fails transiently
+    exists = true;
   }
 
-  const now = serverTimestamp();
-  const histId = generateDocumentId('hist');
-  const logId = generateDocumentId('act');
-  const batch = writeBatch(db);
-
-  batch.update(doc(db, 'qrCodes', qr.id), {
-    targetUrl: urlCheck.normalized,
-    updatedAt: now,
-  });
-
-  // Never expose a targetUrl in publicRedirects while QR code is disabled/archived
-  batch.update(doc(db, 'publicRedirects', qr.slug), {
-    targetUrl: qr.status === 'active' ? urlCheck.normalized : '',
-    updatedAt: now,
-  });
-
-  batch.set(doc(db, 'redirectHistory', histId), {
-    id: histId,
-    ownerId: qr.ownerId,
-    qrId: qr.id,
-    slug: qr.slug,
-    qrName: qr.name.slice(0, 140),
-    previousUrl: qr.targetUrl,
-    newUrl: urlCheck.normalized,
-    changedAt: now,
-  });
-
-  batch.set(doc(db, 'activityLogs', logId), {
-    id: logId,
-    ownerId: qr.ownerId,
-    action: 'Destino alterado',
-    entityType: 'qrCode',
-    entityName: qr.name,
-    details: urlCheck.normalized
-      ? `Novo destino: ${urlCheck.normalized.slice(0, 200)}`
-      : 'Destino removido (sem destino configurado).',
-    createdAt: now,
-  });
-
-  try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `qrCodes/${qr.id}`);
+  if (exists) {
+    batch.update(pubRef, {
+      status: nextStatus,
+      targetUrl: publicTarget,
+      updatedAt: now,
+    });
+  } else {
+    // Self-heal any legacy/existing QR code whose publicRedirects/{slug} doc was missing
+    batch.set(pubRef, {
+      slug: qr.slug,
+      qrId: qr.id,
+      ownerId: qr.ownerId,
+      targetUrl: publicTarget,
+      status: nextStatus,
+      updatedAt: now,
+    });
   }
 }
 
 export async function updateQrMetadata(
   qr: QrCodeRecord,
-  fields: { name: string; internalCode: string; category: string; description: string; targetUrl?: string }
+  fields: { name: string; internalCode: string; category: string; description: string }
 ): Promise<void> {
   const name = fields.name.trim().slice(0, 140);
   if (!name) throw new Error('O nome do produto é obrigatório.');
-
-  const hasUrlChange = fields.targetUrl !== undefined && fields.targetUrl.trim() !== qr.targetUrl;
-  let normalizedUrl = qr.targetUrl;
-  if (fields.targetUrl !== undefined) {
-    const check = validateTargetUrl(fields.targetUrl, true);
-    if (!check.valid) throw new Error(check.error || 'URL de destino inválida.');
-    normalizedUrl = check.normalized;
-  }
 
   const now = serverTimestamp();
   const logId = generateDocumentId('act');
   const batch = writeBatch(db);
 
-  if (hasUrlChange) {
-    batch.update(doc(db, 'qrCodes', qr.id), {
-      name,
-      internalCode: fields.internalCode.trim().slice(0, 64),
-      category: fields.category.trim().slice(0, 80),
-      description: fields.description.trim().slice(0, 500),
-      targetUrl: normalizedUrl,
-      updatedAt: now,
-    });
-    batch.update(doc(db, 'publicRedirects', qr.slug), {
-      targetUrl: qr.status === 'active' ? normalizedUrl : '',
-      updatedAt: now,
-    });
-    const histId = generateDocumentId('hist');
-    batch.set(doc(db, 'redirectHistory', histId), {
-      id: histId,
-      ownerId: qr.ownerId,
-      qrId: qr.id,
-      slug: qr.slug,
-      qrName: name,
-      previousUrl: qr.targetUrl,
-      newUrl: normalizedUrl,
-      changedAt: now,
-    });
-  } else {
-    batch.update(doc(db, 'qrCodes', qr.id), {
-      name,
-      internalCode: fields.internalCode.trim().slice(0, 64),
-      category: fields.category.trim().slice(0, 80),
-      description: fields.description.trim().slice(0, 500),
-      updatedAt: now,
-    });
-  }
+  batch.update(doc(db, 'qrCodes', qr.id), {
+    name,
+    internalCode: fields.internalCode.trim().slice(0, 64),
+    category: fields.category.trim().slice(0, 80),
+    description: fields.description.trim().slice(0, 500),
+    updatedAt: now,
+  });
 
   batch.set(doc(db, 'activityLogs', logId), {
     id: logId,
@@ -524,12 +494,8 @@ export async function setQrStatus(qr: QrCodeRecord, status: QrStatus): Promise<v
   });
 
   // When disabled/archived, clear public targetUrl so previous destination is never exposed;
-  // when reactivated, atomically restore qr.targetUrl so direct HTTP 307 resumes immediately.
-  batch.update(doc(db, 'publicRedirects', qr.slug), {
-    status,
-    targetUrl: status === 'active' ? qr.targetUrl : '',
-    updatedAt: now,
-  });
+  // when reactivated, atomically restore qr.targetUrl (and self-heal missing publicRedirects doc).
+  await syncPublicRedirectInBatch(batch, qr, qr.targetUrl, status, now);
 
   const actionLabel =
     status === 'active'
@@ -708,7 +674,7 @@ export function subscribeOwnerQrCodes(
   onData: (items: QrCodeRecord[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'qrCodes'), where('ownerId', '==', uid));
+  const q = query(collection(db, 'qrCodes'), where('ownerId', '==', uid), limit(500));
   return onSnapshot(
     q,
     (snap) => {
@@ -751,7 +717,7 @@ export function subscribeOwnerScanCounters(
   onData: (map: Record<string, { totalScans: number; lastScannedAt: Date | null }>) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'qrScanCounters'), where('ownerId', '==', uid));
+  const q = query(collection(db, 'qrScanCounters'), where('ownerId', '==', uid), limit(500));
   return onSnapshot(
     q,
     (snap) => {
@@ -777,7 +743,7 @@ export function subscribeOwnerLogos(
   onData: (items: LogoAsset[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'logos'), where('ownerId', '==', uid));
+  const q = query(collection(db, 'logos'), where('ownerId', '==', uid), limit(250));
   return onSnapshot(
     q,
     (snap) => {
@@ -814,7 +780,7 @@ export function subscribeOwnerRedirectHistory(
   onData: (items: RedirectHistoryRecord[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'redirectHistory'), where('ownerId', '==', uid));
+  const q = query(collection(db, 'redirectHistory'), where('ownerId', '==', uid), limit(500));
   return onSnapshot(
     q,
     (snap) => {
@@ -847,7 +813,7 @@ export function subscribeOwnerScanEvents(
   onData: (items: ScanEventRecord[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'scanEvents'), where('ownerId', '==', uid));
+  const q = query(collection(db, 'scanEvents'), where('ownerId', '==', uid), limit(1000));
   return onSnapshot(
     q,
     (snap) => {
@@ -881,7 +847,7 @@ export function subscribeOwnerActivityLogs(
   onData: (items: ActivityLogRecord[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'activityLogs'), where('ownerId', '==', uid));
+  const q = query(collection(db, 'activityLogs'), where('ownerId', '==', uid), limit(500));
   return onSnapshot(
     q,
     (snap) => {

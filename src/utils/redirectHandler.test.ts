@@ -86,12 +86,14 @@ test('resolveDirectQrRedirect enforces strict 307 direct for active valid URLs a
     );
   }
 
-  // Slug validation (new 5-char short slugs + legacy 6..32 char compatibility)
+  // Slug validation (3..32 char sequential Vercel slugs like qr1..qr10 + legacy compatibility)
+  assert.equal(isValidRedirectSlug('qr1'), true);
+  assert.equal(isValidRedirectSlug('qr10'), true);
   assert.equal(isValidRedirectSlug('aB3x9'), true);
   assert.equal(isValidRedirectSlug('abc123'), true);
   assert.equal(isValidRedirectSlug('k7m9p2'), true);
   assert.equal(isValidRedirectSlug('a8F3kP92'), true);
-  assert.equal(isValidRedirectSlug('ab12'), false);
+  assert.equal(isValidRedirectSlug('ab'), false);
   assert.equal(isValidRedirectSlug('abc/123'), false);
 });
 
@@ -365,66 +367,65 @@ test('Global dynamic redirect across 3+ QR codes, official clique-aqui-agora.ver
     else process.env.PUBLIC_QR_BASE_URL = prevPublicBase;
   }
 
-  // 2. Mock Firestore REST responses for 3+ distinct QR codes (including legacy field names & schemeless URL)
-  const firestoreDocs = new Map<
-    string,
-    { fields: Record<string, { stringValue?: string; booleanValue?: boolean }> }
-  >([
-    [
-      'gQ7k2',
-      {
-        fields: {
-          slug: { stringValue: 'gQ7k2' },
-          qrId: { stringValue: 'qr_1' },
-          ownerId: { stringValue: 'owner_1' },
-          status: { stringValue: 'active' },
-          targetUrl: { stringValue: 'https://www.google.com' },
-        },
-      },
-    ],
-    [
-      'mR9p4',
-      {
-        fields: {
-          slug: { stringValue: 'mR9p4' },
-          qrId: { stringValue: 'qr_2' },
-          ownerId: { stringValue: 'owner_1' },
-          status: { stringValue: 'active' },
-          targetUrl: { stringValue: 'https://www.youtube.com' },
-        },
-      },
-    ],
-    [
-      'leg88x',
-      {
-        fields: {
-          slug: { stringValue: 'leg88x' },
-          qrId: { stringValue: 'qr_legacy' },
-          ownerId: { stringValue: 'owner_1' },
-          active: { booleanValue: true },
-          destinationUrl: { stringValue: 'www.google.com' },
-        },
-      },
-    ],
-  ]);
+  // 2. Verify vercel.json static redirects configuration (10 QR codes qr1..qr10, permanent: false, before rewrites, zero Firebase)
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { loadVercelRedirects, resolveVercelQrRedirect } = await import('./vercelRedirects');
 
+  const vercelJsonRaw = fs.readFileSync(path.resolve('vercel.json'), 'utf8');
+  const redirectsIdx = vercelJsonRaw.indexOf('"redirects"');
+  const rewritesIdx = vercelJsonRaw.indexOf('"rewrites"');
+  assert.ok(redirectsIdx > -1 && rewritesIdx > -1, 'vercel.json must define redirects and rewrites');
+  assert.ok(redirectsIdx < rewritesIdx, 'redirects must appear before rewrites in vercel.json');
+
+  const vercelJson = JSON.parse(vercelJsonRaw) as {
+    redirects: Array<{ source: string; destination: string; permanent: boolean }>;
+    rewrites: Array<{ source: string; destination: string }>;
+  };
+
+  assert.equal(vercelJson.redirects.length, 10, 'Expected 10 prepared redirects (qr1..qr10)');
+  for (let i = 1; i <= 10; i++) {
+    const rule = vercelJson.redirects.find((r) => r.source === `/q/qr${i}`);
+    assert.ok(rule, `Missing redirect rule for /q/qr${i}`);
+    assert.equal(rule.permanent, false, `/q/qr${i} must use permanent: false (HTTP 307)`);
+    assert.match(rule.destination, /^https:\/\//, `/q/qr${i} destination must be valid HTTPS URL`);
+  }
+
+  // Ensure /q/* no longer rewrites to /api/redirect and SPA rewrite excludes q/
+  assert.equal(
+    vercelJson.rewrites.some((r) => r.destination.includes('/api/redirect')),
+    false,
+    'vercel.json must not rewrite /q/* to /api/redirect'
+  );
+  assert.ok(
+    vercelJson.rewrites.some((r) => r.source.includes('q/') && r.destination === '/index.html'),
+    'SPA rewrite must exclude /q/ so unlisted codes return 404'
+  );
+
+  // Verify panel URL format matches vercel.json short path exactly
+  assert.equal(
+    formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'qr1'),
+    'https://clique-aqui-agora.vercel.app/q/qr1'
+  );
+
+  // Verify pure resolver + api/redirect.ts perform ZERO fetch() / Firebase calls
+  const loadedRedirects = loadVercelRedirects(path.resolve('vercel.json'));
+  assert.deepEqual(resolveVercelQrRedirect('qr1', loadedRedirects), {
+    status: 307,
+    location: 'https://exemplo.com/destino-1',
+    permanent: false,
+  });
+  assert.deepEqual(resolveVercelQrRedirect('naoexiste', loadedRedirects), {
+    status: 404,
+    location: null,
+    permanent: false,
+  });
+
+  let fetchCallCount = 0;
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.includes('/documents/publicRedirects/')) {
-      assert.ok(url.includes('/projects/qrcode-15add/databases/(default)/'), `Must target qrcode-15add/(default), got ${url}`);
-      const slugMatch = url.match(/\/documents\/publicRedirects\/([^?]+)/);
-      const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : '';
-      const doc = firestoreDocs.get(slug);
-      if (!doc) {
-        return new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 });
-      }
-      return new Response(JSON.stringify(doc), { status: 200 });
-    }
-    if (url.includes('/documents:commit')) {
-      return new Response(JSON.stringify({ writeResults: [] }), { status: 200 });
-    }
-    return new Response('not mocked', { status: 500 });
+  globalThis.fetch = (async () => {
+    fetchCallCount += 1;
+    throw new Error('Redirect MUST NOT call fetch() or query Firebase!');
   }) as typeof fetch;
 
   async function invokeRedirect(slugOrUrl: { query?: Record<string, string>; url?: string; host?: string }) {
@@ -462,62 +463,20 @@ test('Global dynamic redirect across 3+ QR codes, official clique-aqui-agora.ver
   }
 
   try {
-    // Teste 1 — Redirecionamento normal no novo domínio (Google)
-    const permBefore = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'gQ7k2');
-    assert.equal(permBefore, 'https://clique-aqui-agora.vercel.app/q/gQ7k2');
-    const t1 = await invokeRedirect({ query: { slug: 'gQ7k2' }, host: 'clique-aqui-agora.vercel.app' });
+    const t1 = await invokeRedirect({ url: '/q/qr1' });
     assert.equal(t1.statusCode, 307);
-    assert.equal(t1.headers['location'], 'https://www.google.com');
+    assert.equal(t1.headers['location'], 'https://exemplo.com/destino-1');
     assert.match(t1.headers['cache-control'], /no-store/);
 
-    // Teste 2 & 3 — Alteração de destino (Google -> Instagram) preservando endereço permanente idêntico
-    // E confirmando compatibilidade tanto no novo domínio quanto no domínio antigo (qrcodewish.vercel.app)
-    firestoreDocs.set('gQ7k2', {
-      fields: {
-        ...firestoreDocs.get('gQ7k2')!.fields,
-        targetUrl: { stringValue: 'https://www.instagram.com' },
-      },
-    });
-    const permAfter = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'gQ7k2');
-    assert.equal(permAfter, permBefore, 'Permanent URL must remain identical after target update');
-    const t2NewDomain = await invokeRedirect({ query: { slug: 'gQ7k2' }, host: 'clique-aqui-agora.vercel.app' });
-    assert.equal(t2NewDomain.statusCode, 307);
-    assert.equal(t2NewDomain.headers['location'], 'https://www.instagram.com');
+    const t10 = await invokeRedirect({ url: '/q/qr10/' });
+    assert.equal(t10.statusCode, 307);
+    assert.equal(t10.headers['location'], 'https://exemplo.com/destino-10');
 
-    const t2OldDomain = await invokeRedirect({ query: { slug: 'gQ7k2' }, host: 'qrcodewish.vercel.app' });
-    assert.equal(t2OldDomain.statusCode, 307);
-    assert.equal(t2OldDomain.headers['location'], 'https://www.instagram.com');
+    const tMissing = await invokeRedirect({ url: '/q/naoexiste' });
+    assert.equal(tMissing.statusCode, 404);
+    assert.equal(tMissing.headers['location'], undefined);
 
-    // Teste 4 — Novo QR Code + extração por path (incluindo trailing slash /q/new9K/)
-    firestoreDocs.set('new9K', {
-      fields: {
-        slug: { stringValue: 'new9K' },
-        qrId: { stringValue: 'qr_new' },
-        ownerId: { stringValue: 'owner_1' },
-        status: { stringValue: 'active' },
-        targetUrl: { stringValue: 'https://www.google.com/maps' },
-      },
-    });
-    const t4 = await invokeRedirect({ url: '/q/new9K/', host: 'clique-aqui-agora.vercel.app' });
-    assert.equal(t4.statusCode, 307);
-    assert.equal(t4.headers['location'], 'https://www.google.com/maps');
-
-    // Teste 5 — Desativação retorna HTTP 404 sem cabeçalho Location
-    firestoreDocs.set('mR9p4', {
-      fields: {
-        ...firestoreDocs.get('mR9p4')!.fields,
-        status: { stringValue: 'disabled' },
-        targetUrl: { stringValue: '' },
-      },
-    });
-    const t5 = await invokeRedirect({ query: { slug: 'mR9p4' } });
-    assert.equal(t5.statusCode, 404);
-    assert.equal(t5.headers['location'], undefined);
-
-    // Teste 6 — Universalidade (modelos visuais distintos + compatibilidade legado destinationUrl/active)
-    const legacyRes = await invokeRedirect({ query: { slug: 'leg88x' }, host: 'qrcodewish.vercel.app' });
-    assert.equal(legacyRes.statusCode, 307);
-    assert.equal(legacyRes.headers['location'], 'https://www.google.com');
+    assert.equal(fetchCallCount, 0, 'Redirect must perform zero Firebase/network calls');
 
     const models: Array<{ model: 'classic' | 'rounded_corners'; moduleThickness: 'standard' | 'reinforced' | 'extra_reinforced' }> = [
       { model: 'classic', moduleThickness: 'standard' },
@@ -525,7 +484,7 @@ test('Global dynamic redirect across 3+ QR codes, official clique-aqui-agora.ver
       { model: 'rounded_corners', moduleThickness: 'extra_reinforced' },
     ];
     for (const cfg of models) {
-      const permanentUrl = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'gQ7k2');
+      const permanentUrl = formatPermanentQrUrl(OFFICIAL_PUBLIC_QR_BASE_URL, 'qr1');
       const appearance = {
         model: cfg.model,
         moduleThickness: cfg.moduleThickness,
@@ -546,5 +505,142 @@ test('Global dynamic redirect across 3+ QR codes, official clique-aqui-agora.ver
     }
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('QR created without destination -> destination added later -> redirects immediately, plus 429 fallback resilience and Retry-After', async () => {
+  const { clearRedirectFallbackCache } = await import('./redirectHandler');
+  const { validateTargetUrl } = await import('./validation');
+  const { FirestoreRestError } = await import('./firestoreRest');
+
+  clearRedirectFallbackCache();
+
+  // 1. Validate schemeless URL normalization & security blocks
+  const bareDomain = validateTargetUrl('www.instagram.com/minhaloja', true);
+  assert.equal(bareDomain.valid, true);
+  assert.equal(bareDomain.normalized, 'https://www.instagram.com/minhaloja');
+  assert.equal(validateTargetUrl('javascript:alert(1)', true).valid, false);
+  assert.equal(validateTargetUrl('https://site.com/com espaco', true).valid, false);
+
+  // 2. Simulate QR created without link (targetUrl: '') -> 404, then link added -> 307
+  let dbRecord: PublicRedirectRecord | null = {
+    slug: 'k9P2m',
+    qrId: 'qr_nolink',
+    ownerId: 'owner_1',
+    status: 'active',
+    targetUrl: '',
+  };
+  let simulateQuota429 = false;
+  let scanCalls = 0;
+
+  async function callRedirect(slug: string) {
+    let status = 0;
+    const headers: Record<string, string> = {};
+    const res = {
+      setHeader: (name: string, value: string) => {
+        headers[name.toLowerCase()] = value;
+      },
+      status: (code: number) => {
+        status = code;
+        return res;
+      },
+      send: () => {},
+      end: () => {},
+    };
+    await executeDirectQrRedirect(
+      slug,
+      { method: 'GET', headers: { 'user-agent': 'Mozilla/5.0 (iPhone)' } },
+      res,
+      {
+        lookupRedirect: async (s) => {
+          if (simulateQuota429) {
+            throw new FirestoreRestError('Firestore REST GET failed with status 429', 429);
+          }
+          return dbRecord && dbRecord.slug === s ? dbRecord : null;
+        },
+        recordScan: async () => {
+          scanCalls += 1;
+        },
+      }
+    );
+    return { status, headers };
+  }
+
+  // Initially empty destination -> 404
+  const beforeLink = await callRedirect('k9P2m');
+  assert.equal(beforeLink.status, 404);
+  assert.equal(beforeLink.headers['location'], undefined);
+
+  // Add link later and save -> immediate 307 directly to normalized URL
+  dbRecord = {
+    ...dbRecord,
+    targetUrl: bareDomain.normalized,
+  };
+  const afterLink = await callRedirect('k9P2m');
+  assert.equal(afterLink.status, 307);
+  assert.equal(afterLink.headers['location'], 'https://www.instagram.com/minhaloja');
+  assert.equal(scanCalls, 1);
+
+  // Change link again while healthy -> fresh read immediately wins (zero stale cache)
+  dbRecord = {
+    ...dbRecord,
+    targetUrl: 'https://www.google.com/search?q=novo',
+  };
+  const afterSecondEdit = await callRedirect('k9P2m');
+  assert.equal(afterSecondEdit.status, 307);
+  assert.equal(afterSecondEdit.headers['location'], 'https://www.google.com/search?q=novo');
+
+  // If Firestore temporarily hits 429 on an already-warm slug -> fallback serves last known active 307 (no analytics write)
+  const scansBefore429 = scanCalls;
+  simulateQuota429 = true;
+  const during429Warm = await callRedirect('k9P2m');
+  assert.equal(during429Warm.status, 307);
+  assert.equal(during429Warm.headers['location'], 'https://www.google.com/search?q=novo');
+  assert.equal(scanCalls, scansBefore429);
+
+  // If Firestore hits 429 on an uncached slug -> 503 with Retry-After: 60
+  const during429Cold = await callRedirect('unC99');
+  assert.equal(during429Cold.status, 503);
+  assert.equal(during429Cold.headers['retry-after'], '60');
+
+  // When disabled while healthy -> fallback cache is cleared so later 429 never leaks disabled destination
+  simulateQuota429 = false;
+  dbRecord = { ...dbRecord, status: 'disabled', targetUrl: '' };
+  const afterDisable = await callRedirect('k9P2m');
+  assert.equal(afterDisable.status, 404);
+
+  simulateQuota429 = true;
+  const afterDisable429 = await callRedirect('k9P2m');
+  assert.equal(afterDisable429.status, 503);
+  assert.equal(afterDisable429.headers['location'], undefined);
+});
+
+test('Regression guard: App.tsx Firestore listener effect uses primitive deps only and all collection subscriptions are bounded with limit()', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const appSource = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const listenerMatch = appSource.match(
+    /subscribeOwnerQrCodes\(uid,[\s\S]*?return\s*\(\)\s*=>\s*\{[\s\S]*?\};\s*\},\s*\[([^\]]+)\]\);/
+  );
+  assert.ok(listenerMatch, 'Could not locate Firestore listener useEffect dependency array in src/App.tsx');
+  const deps = listenerMatch[1]
+    .split(',')
+    .map((d) => d.trim())
+    .filter(Boolean);
+  assert.ok(
+    !deps.includes('profile'),
+    `Firestore listener effect MUST NOT depend on mutable profile object (causes infinite re-subscription loop). Found deps: ${deps.join(', ')}`
+  );
+  assert.ok(
+    !deps.includes('user'),
+    `Firestore listener effect MUST NOT depend on mutable user object. Found deps: ${deps.join(', ')}`
+  );
+  assert.ok(deps.includes('userUid') && deps.includes('hasProfile'));
+
+  const serviceSource = fs.readFileSync(path.resolve('src/services/firestoreService.ts'), 'utf8');
+  for (const col of ['qrCodes', 'qrScanCounters', 'logos', 'redirectHistory', 'scanEvents', 'activityLogs']) {
+    const rx = new RegExp(`collection\\(db,\\s*'${col}'\\),\\s*where\\('ownerId',\\s*'==',\\s*uid\\),\\s*limit\\(\\d+\\)`);
+    assert.ok(rx.test(serviceSource), `Expected bounded limit() query on ${col} subscription in firestoreService.ts`);
   }
 });

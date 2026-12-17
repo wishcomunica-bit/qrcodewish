@@ -4,15 +4,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDeviceCategory, resolveOfficialQrBaseUrl, toDayKey } from './src/utils/validation.ts';
-import { executeDirectQrRedirect } from './src/utils/redirectHandler.ts';
+import { resolveOfficialQrBaseUrl } from './src/utils/validation.ts';
+import { applyStrictNoCacheHeaders } from './src/utils/redirectHandler.ts';
 import {
-  fetchPublicRedirectFast,
-  recordScanViaRest,
   resolveFirestoreRestConfig,
-  scheduleBackgroundTask,
   verifyAuthorizedBearerToken,
 } from './src/utils/firestoreRest.ts';
+import { loadVercelRedirects, resolveVercelQrRedirect } from './src/utils/vercelRedirects.ts';
 import { createSlidingWindowRateLimiter, getClientIp } from './src/utils/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -69,50 +67,41 @@ async function startServer() {
   });
 
   // =========================================================================
-  // 1. PUBLIC PERMANENT QR DIRECT REDIRECT ROUTE (SINGLE HTTP 307 / 404)
+  // 1. PUBLIC PERMANENT QR DIRECT REDIRECT ROUTE (VERCEL.JSON ONLY — ZERO DB)
   // =========================================================================
-  app.all('/q/:slug', async (req, res) => {
+  const vercelJsonPath = path.resolve(__dirname, 'vercel.json');
+  app.all('/q/:slug', (req, res) => {
+    const method = String(req.method || 'GET').toUpperCase();
+    const isHead = method === 'HEAD';
+
+    applyStrictNoCacheHeaders(res);
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      res.status(405).type('text/plain; charset=utf-8').send('405 Method Not Allowed');
+      return;
+    }
+
     const ip = getClientIp(req.headers, req.ip);
     const limit = redirectRateLimiter.check(`q:${ip}`);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSeconds));
-      res.setHeader('Cache-Control', 'no-store');
       res.status(429).type('text/plain; charset=utf-8').send('429 Too Many Requests');
       return;
     }
 
-    await executeDirectQrRedirect(String(req.params.slug || ''), req, res, {
-      lookupRedirect: (slug) => fetchPublicRedirectFast(firestoreConfig, slug),
-      scheduleBackground: scheduleBackgroundTask,
-      recordScan: async (record, request) => {
-        const eventId = `scan_${crypto.randomBytes(10).toString('hex')}`;
-        const ua = String(request.headers['user-agent'] || '');
-        const deviceCategory = parseDeviceCategory(ua);
-        const country = String(
-          request.headers['x-vercel-ip-country'] ||
-            request.headers['cf-ipcountry'] ||
-            request.headers['x-appengine-country'] ||
-            'Não identificado'
-        ).slice(0, 64);
-        const region = String(
-          request.headers['x-vercel-ip-country-region'] ||
-            request.headers['x-appengine-region'] ||
-            'Não identificado'
-        ).slice(0, 80);
-        const dayKey = toDayKey(new Date());
+    const redirects = loadVercelRedirects(vercelJsonPath);
+    const decision = resolveVercelQrRedirect(String(req.params.slug || ''), redirects);
 
-        await recordScanViaRest(firestoreConfig, {
-          eventId,
-          ownerId: record.ownerId,
-          qrId: record.qrId,
-          slug: record.slug,
-          deviceCategory,
-          country,
-          region,
-          dayKey,
-        });
-      },
-    });
+    if (decision.status === 404) {
+      res.status(404).type('text/plain; charset=utf-8');
+      if (isHead) res.end();
+      else res.send('404 Not Found');
+      return;
+    }
+
+    res.setHeader('Location', decision.location);
+    res.status(decision.status).end();
   });
 
   // =========================================================================

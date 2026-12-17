@@ -94,6 +94,17 @@ function resolveStatusField(doc: FirestoreRestDocument): string {
   return '';
 }
 
+export class FirestoreRestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'FirestoreRestError';
+    this.status = status;
+  }
+}
+
+let analyticsQuotaCooldownUntil = 0;
+
 /**
  * Single direct document GET by ID (`publicRedirects/{slug}`) via Firestore REST API v1.
  * - Zero heavy SDK initialization, zero WebChannel handshake, zero collection scans.
@@ -106,7 +117,7 @@ export async function fetchPublicRedirectFast(
   timeoutMs = 4000
 ): Promise<PublicRedirectRecord | null> {
   if (!config.projectId) {
-    throw new Error('Firebase projectId is not configured.');
+    throw new FirestoreRestError('Firebase projectId is not configured.', 500);
   }
 
   const dbPath = buildDatabasePath(config);
@@ -126,7 +137,13 @@ export async function fetchPublicRedirectFast(
   }
 
   if (!response.ok) {
-    throw new Error(`Firestore REST GET failed with status ${response.status}`);
+    if (response.status === 429) {
+      analyticsQuotaCooldownUntil = Date.now() + 60_000;
+    }
+    throw new FirestoreRestError(
+      `Firestore REST GET failed with status ${response.status}`,
+      response.status
+    );
   }
 
   const payload = (await response.json()) as FirestoreRestDocument;
@@ -150,6 +167,9 @@ export async function recordScanViaRest(
   timeoutMs = 4000
 ): Promise<void> {
   if (!config.projectId || !payload.ownerId || !payload.qrId || !payload.slug) {
+    return;
+  }
+  if (Date.now() < analyticsQuotaCooldownUntil) {
     return;
   }
 
@@ -201,7 +221,7 @@ export async function recordScanViaRest(
     ],
   };
 
-  await fetch(commitUrl, {
+  const res = await fetch(commitUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -210,6 +230,9 @@ export async function recordScanViaRest(
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (res.status === 429) {
+    analyticsQuotaCooldownUntil = Date.now() + 60_000;
+  }
 }
 
 /**

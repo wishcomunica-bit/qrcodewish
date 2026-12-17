@@ -4,9 +4,6 @@ import type {
   QrModuleThickness,
 } from '../types';
 
-// Clean, unambiguous mixed-case alphanumeric alphabet (55 chars, excluding 0/O/1/l/I):
-// 5 chars => 503M+ unique slugs (e.g. "aB3x9"); auto-scales to 6 (27.6B+), 7 (1.5T+), 8 (83T+) on collision
-const SLUG_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const FORBIDDEN_PROTOCOLS = ['javascript:', 'data:', 'file:', 'vbscript:', 'blob:'];
 
 export interface UrlValidationResult {
@@ -30,6 +27,14 @@ export function validateTargetUrl(raw: string, allowEmpty = false): UrlValidatio
     return { valid: false, normalized: '', error: 'Informe um endereço URL válido (https://...).' };
   }
 
+  if (/[\r\n\s]/.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'A URL não pode conter espaços ou quebras de linha.',
+    };
+  }
+
   const lower = trimmed.toLowerCase();
   for (const proto of FORBIDDEN_PROTOCOLS) {
     if (lower.startsWith(proto)) {
@@ -41,9 +46,21 @@ export function validateTargetUrl(raw: string, allowEmpty = false): UrlValidatio
     }
   }
 
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+    if (candidate.startsWith('//') || !candidate.includes('.')) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'URL inválida. Informe um endereço completo, por exemplo: https://seusite.com.br/produto',
+      };
+    }
+    candidate = `https://${candidate}`;
+  }
+
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(candidate);
   } catch {
     return {
       valid: false,
@@ -71,7 +88,8 @@ export function validateTargetUrl(raw: string, allowEmpty = false): UrlValidatio
     }
   }
 
-  if (trimmed.length > 2048) {
+  const normalized = parsed.toString();
+  if (normalized.length > 2048) {
     return {
       valid: false,
       normalized: '',
@@ -79,48 +97,7 @@ export function validateTargetUrl(raw: string, allowEmpty = false): UrlValidatio
     };
   }
 
-  return { valid: true, normalized: parsed.toString() };
-}
-
-/**
- * Generates a short, clean, cryptographically random, non-sequential alphanumeric slug
- * (default 5 chars, e.g. "aB3x9"; scales automatically to 6–8 chars on collision).
- */
-export function generateRandomSlug(length = 5): string {
-  const bytes = new Uint8Array(length);
-  globalThis.crypto.getRandomValues(bytes);
-  let out = '';
-  for (let i = 0; i < length; i++) {
-    out += SLUG_ALPHABET[bytes[i] % SLUG_ALPHABET.length];
-  }
-  return out;
-}
-
-/**
- * Allocates a guaranteed unique, short, non-sequential slug starting at 5 chars (e.g. "aB3x9")
- * and automatically escalating length (5 -> 6 -> 7 -> 8 chars) if collisions occur.
- * Never reuses slugs present in `usedSlugs`.
- */
-export async function findAvailableShortSlug(
-  isSlugTaken: (slug: string) => Promise<boolean>,
-  generator: (length: number) => string = generateRandomSlug,
-  attemptsPerLength = 6
-): Promise<string> {
-  const lengths = [5, 6, 7, 8];
-  for (const len of lengths) {
-    for (let attempt = 0; attempt < attemptsPerLength; attempt++) {
-      const candidate = generator(len);
-      try {
-        const taken = await isSlugTaken(candidate);
-        if (!taken) {
-          return candidate;
-        }
-      } catch {
-        // Retry with fresh entropy on transient lookup errors
-      }
-    }
-  }
-  return generator(8);
+  return { valid: true, normalized };
 }
 
 /**
@@ -228,7 +205,7 @@ export function isAiStudioHost(rawUrlOrHost: string): boolean {
  * - Google AI Studio preview host (must NOT be encoded in printed QR Codes!)
  * - Localhost / other temporary platform hosts
  */
-export function analyzeQrBaseUrl(rawBaseUrl: string, sampleSlug = 'aB3x9'): BaseUrlDiagnostics {
+export function analyzeQrBaseUrl(rawBaseUrl: string, sampleSlug = 'qr1'): BaseUrlDiagnostics {
   const fullUrl = formatPermanentQrUrl(rawBaseUrl, sampleSlug);
   const hostname = extractHostname(rawBaseUrl);
 
@@ -259,7 +236,7 @@ export function analyzeQrBaseUrl(rawBaseUrl: string, sampleSlug = 'aB3x9'): Base
       'Usando o domínio oficial da Vercel com redirecionamento direto HTTP 307 em /q/<slug>. Quando adquirir um domínio próprio curto (ex.: https://qr.marca.com.br), basta cadastrá-lo em Configurações ou na variável PUBLIC_QR_BASE_URL.';
   } else if (isLocal || isOtherTemp) {
     recommendation =
-      'O endereço atual usa um host temporário/local. Configure seu domínio oficial da Vercel ou um domínio próprio curto (ex.: https://meudominio.com/q/aB3x9) em Configurações antes da impressão.';
+      'O endereço atual usa um host temporário/local. Configure seu domínio oficial da Vercel ou um domínio próprio curto (ex.: https://clique-aqui-agora.vercel.app/q/qr1) em Configurações antes da impressão.';
   } else if (fullUrl.length > 48) {
     recommendation =
       'Prefira um domínio ou subdomínio curto (ex.: https://qr.marca.com.br) para manter o QR Code ainda mais limpo e de leitura mais rápida.';
